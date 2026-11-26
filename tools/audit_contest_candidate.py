@@ -241,8 +241,11 @@ def missing_engine_stages(source, expected):
             required = {'id', 'type', 'plan', 'season', 'stage', 'round', 'criteria',
                         'turnCounts', 'firstTurns', 'effects', 'linkTurnCounts'}
             if (not isinstance(row, dict) or not required <= set(row)
-                    or row['type'] not in ('contest', 'event', 'linkContest')
+                    or row['type'] not in ('contest', 'event', 'linkContest', 'idolRoad')
                     or row['plan'] not in ('free', 'sense', 'logic', 'anomaly')):
+                raise ValueError
+            # 偶像之路与比赛共用上游表，空赛期记录不构成比赛舞台。
+            if row['type'] == 'idolRoad' and (row['season'] != '' or type(row['stage']) is not int or row['stage'] < 1):
                 raise ValueError
             if row['type'] != 'contest':
                 continue

@@ -1,5 +1,7 @@
 """读取公开发布引用，固定本次 Pages 构建输入；不读取 CNB 凭据或其它项目源码。"""
 import argparse
+from hashlib import sha256
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -63,12 +65,12 @@ def online_channel(site_url):
         with urlopen(Request(urljoin(site_url, 'content/channel.json'), headers={'Cache-Control': 'no-cache', 'User-Agent': 'gakumas-content-sync'}), timeout=30) as response:
             raw = response.read(MAX_SOURCE+1)
     except HTTPError as error:
-        if error.code == 404:return None
+        if error.code == 404:return None, ''
         raise RuntimeError('线上公共资料频道读取失败，HTTP '+str(error.code)) from None
     if len(raw) > MAX_SOURCE:raise ValueError('线上公共资料频道超过大小限制')
     channel = json.loads(raw)
     if channel.get('format') != 'gakumas-content-channel' or channel.get('schema_version') != 1:raise ValueError('线上公共资料频道格式无效')
-    return channel
+    return channel, sha256(raw).hexdigest()
 
 
 def same_release(source, channel):
@@ -79,6 +81,25 @@ def write_outputs(values):
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             for key, value in values.items():output.write(key+'='+str(value).lower()+'\n')
+
+
+def online_receipt_key(site_url, source, plan, previous, channel_sha):
+    from contest_engine_block_receipt import receipt_key, scheduled_first_attempt
+    from freeze_contest_baseline import download
+
+    if previous is None or not scheduled_first_attempt():
+        return ''
+    try:
+        raw = download(urljoin(site_url, 'release.json'), 2 * 1024 * 1024)
+        release = json.loads(raw)
+        if (not isinstance(release, dict) or release.get('format') != 1
+                or release.get('project') != 'gakumas-web' or release.get('content_channel') != './content/channel.json'):
+            return ''
+        return receipt_key(source, plan, previous['commit'], sha256(raw).hexdigest(), channel_sha,
+                           os.environ.get('GITHUB_SHA'))
+    except (HTTPException, OSError, ValueError):
+        print('无法核对线上程序身份，沿用常规发布流程。')
+        return ''
 
 
 def main():
@@ -101,12 +122,21 @@ def main():
         state = 'bootstrap'
     else:
         config = json.loads(CONFIG.read_text())
-        changed = not same_release(source, online_channel(config['site_url'])) if args.check_site else True
+        changed = True
+        key = ''
         if args.check_site:
-            from update_contest_engine import inspect,deployed_lock,write
-            previous=deployed_lock(config['site_url']);plan=inspect(previous=previous);write(args.output.parent/'engine-update.json',plan)
-            changed=(previous or {}).get('commit')!=plan['selected_commit'] or changed
-        write_outputs({'ready': True, 'changed': changed})
+            from update_contest_engine import deployed_lock, inspect, write
+            site_url = config['site_url']
+            channel, channel_sha = online_channel(site_url)
+            content_changed = not same_release(source, channel)
+            previous = deployed_lock(site_url)
+            plan = inspect(previous=previous)
+            write(args.output.parent/'engine-update.json', plan)
+            engine_changed = (previous or {}).get('commit') != plan['selected_commit']
+            changed = content_changed or engine_changed
+            if engine_changed and not content_changed:
+                key = online_receipt_key(site_url, source, plan, previous, channel_sha)
+        write_outputs({'ready': True, 'changed': changed, 'engine_block_receipt_key': key})
         state = 'changed' if changed else 'unchanged'
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(source, ensure_ascii=False, indent=2)+'\n')

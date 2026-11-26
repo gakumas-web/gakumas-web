@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       changed: ${{ steps.source.outputs.changed }}
+      engine_blocked: ${{ steps.engine-block-receipt.outputs.blocked }}
+      engine_block_receipt_key: ${{ steps.source.outputs.engine_block_receipt_key }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,8 +28,23 @@ jobs:
       - name: 核对已发布资料与线上频道
         id: source
         run: python -B tools/sync_content.py --check-site
+      - name: 恢复同一引擎候选的失败收据
+        id: engine-block-cache
+        if: steps.source.outputs.engine_block_receipt_key != ''
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: local/engine-block-receipt.json
+          key: ${{ steps.source.outputs.engine_block_receipt_key }}
+      - name: 确认同一候选已被审计阻止
+        id: engine-block-receipt
+        if: steps.engine-block-cache.outcome == 'success' && steps.engine-block-cache.outputs.cache-hit == 'true'
+        continue-on-error: true
+        env:
+          RECEIPT_KEY: ${{ steps.source.outputs.engine_block_receipt_key }}
+        run: python -B tools/contest_engine_block_receipt.py check --key "$RECEIPT_KEY"
       - uses: actions/upload-artifact@v4
-        if: steps.source.outputs.changed == 'true'
+        if: steps.source.outputs.changed == 'true' && steps.engine-block-receipt.outputs.blocked != 'true'
         with:
           name: content-source
           path: local/content-source/*.json
@@ -41,7 +58,7 @@ jobs:
           if-no-files-found: ignore
   publish:
     needs: detect
-    if: needs.detect.outputs.changed == 'true'
+    if: needs.detect.outputs.changed == 'true' && needs.detect.outputs.engine_blocked != 'true'
     permissions:
       contents: write
       actions: read
@@ -50,6 +67,7 @@ jobs:
     uses: ./.github/workflows/pages.yml
     with:
       content_source_artifact: content-source
+      engine_block_receipt_key: ${{ needs.detect.outputs.engine_block_receipt_key }}
       preview_account: true
       publish: true
       publish_portable: false

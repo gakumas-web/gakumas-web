@@ -153,7 +153,9 @@ class StageScopeTest(unittest.TestCase):
             directory = source / 'packages/gakumas-data/csv'
             directory.mkdir(parents=True)
             header = 'id,type,plan,season,stage,round,criteria,turnCounts,firstTurns,effects,linkTurnCounts\n'
-            (directory / 'stages.csv').write_text(header + '1,contest,sense,54,1,,"0.3,0.3,0.4","3,3,4","0,0,1",,\n')
+            contest = '1,contest,sense,54,1,,"0.3,0.3,0.4","3,3,4","0,0,1",,\n'
+            road = '2,idolRoad,logic,,1,,"0.27,0.32,0.41","3,4,5","0,0,1",,\n'
+            (directory / 'stages.csv').write_text(header + contest + road)
             missing = audit.missing_engine_stages(source, expected)
             self.assertEqual(missing, [expected[1]])
             waiting = audit_result(expected[:1])
@@ -167,9 +169,14 @@ class StageScopeTest(unittest.TestCase):
             waiting['summary']['supported'] = 2; waiting['newUnsupported'] = [{}]
             with self.assertRaisesRegex(audit.AuditError, 'new_unsupported_candidates'):
                 audit.check_audit_result(waiting, expected, missing, 0)
-            (directory / 'stages.csv').write_text('id,type,season,stage\n1,contest,no-number,1\n')
-            with self.assertRaisesRegex(audit.AuditError, 'engine_stages_invalid'):
-                audit.missing_engine_stages(source, expected)
+            for malformed in (
+                'id,type,season,stage\n1,contest,no-number,1\n',
+                header + contest + road.replace('idolRoad,logic,,', 'idolRoad,logic,55,'),
+                header + contest + road.replace('idolRoad,logic,,', 'unknown,logic,,'),
+            ):
+                with self.subTest(malformed=malformed), self.assertRaisesRegex(audit.AuditError, 'engine_stages_invalid'):
+                    (directory / 'stages.csv').write_text(malformed)
+                    audit.missing_engine_stages(source, expected)
 
     def test_exact_stage_results_and_real_failure_are_required(self):
         ids = ['contest:pvp_rate_config-55:0', 'contest:pvp_rate_config-55:1']
