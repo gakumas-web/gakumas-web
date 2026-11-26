@@ -42,6 +42,8 @@ Web 维护库存管理、领域计算和浏览器交互；gakumas-data 维护公
 
 查询模块只读当前目录。技能与支援说明缓存归各自模块管理，目录代次变化时失效；语言相关缓存继续按语言隔离。加载器将效果图标、卡片引用和说明标签安装到 [`domain/effect-catalog.mjs`](../domain/effect-catalog.mjs)，供 UI 查询。领域投影返回资源名，渲染时由资源服务解析地址。
 
+[`application/inventory-query.mjs`](../application/inventory-query.mjs) 为五类库存统一应用筛选、标签和收藏，供列表、页签计数及详情导航使用。`app.mjs` 的 `refreshCurrentView` 同时处理全量及局部路径。全量刷新初始化公共页面框架，两条路径复用当前页签的查询、控件与列表更新。局部更新保留现有列表节点及焦点。
+
 [`resources.mjs`](../resources.mjs) 管理资源地址、缓存映射和请求；[`ui/resource-images.mjs`](../ui/resource-images.mjs) 由应用入口显式安装，负责占位图片与 SVG 图片替换、错误通知和背景图更新。适配器释放时断开观察器、取消订阅并移除待触发的图片监听。资源服务本身不观察或修改 DOM。
 
 ### 账号会话与清理
@@ -67,7 +69,7 @@ Web 维护库存管理、领域计算和浏览器交互；gakumas-data 维护公
 | [`contest-recommendation-controller.mjs`](../application/contest-recommendation-controller.mjs) | 回忆编组搜索的输入准备、上下文失效、任务状态与按偶像暂存的结果。 |
 | [`contest-optimization-controller.mjs`](../application/contest-optimization-controller.mjs) | 推荐编组搜索的约束投影、准备阶段、任务状态与结果上下文。 |
 
-UI 负责输入控件、结果图表、状态文案和历史面板；推荐表单还负责候选兼容性预检、参考属性填入及撤销。两类搜索客户端共用 [`contest-worker-client.mjs`](../application/contest-worker-client.mjs) 的串行消息、超时、取消和资源释放逻辑，候选筛选、随机种子、预算、会话分配与多核调度仍归各自客户端。
+UI 负责输入控件、结果图表、状态文案和历史面板。推荐表单还负责候选兼容性预检、参考属性填入及撤销。[`inspectOptimizationPrerequisites`](../application/contest-optimization-input.mjs) 统一提供缺项、补齐入口和启动条件，账号判断与搜索输入复用。两类搜索客户端共用 [`contest-worker-client.mjs`](../application/contest-worker-client.mjs) 的串行消息、超时、取消和资源释放逻辑，候选筛选、随机种子、预算、会话分配与多核调度仍归各自客户端。
 
 相同上下文下切换页面或舞台保留任务，搜索约束上下文变化时取消对应任务。重跑、停止或失败保留上次完成结果；正式模拟的历史保存失败也保留当前结果。工作区销毁后忽略迟到响应，写入还须通过账号生命周期校验。界面语言切换会重建工作区，恢复草稿和已完成结果，未完成任务停止。产品行为与算法范围见[赛季模拟](contest-simulation.md)。
 

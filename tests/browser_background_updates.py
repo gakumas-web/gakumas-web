@@ -8,9 +8,9 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 from browser_artifacts import artifact_path
-from browser_custom_tag_export import account_documents, write_account, import_account
+from browser_account_helpers import account_documents, write_account, import_account
 from browser_static import ROOT
-from browser_tag_updates import wait_catalog
+from browser_tag_helpers import wait_catalog, open_editor, close_editor, toggle_tag
 
 ACCOUNT = 'synthetic-background-updates'
 OTHER_ACCOUNT = 'synthetic-background-updates-other'
@@ -144,12 +144,12 @@ def check_import(page, temporary, report, baseline):
     page.locator('#tag-submit').click()
     page.locator('#close-tags').click()
     page.locator('#close-data').click()
-    page.locator('#list .memory-card').first.locator('.edit-custom-tags').click()
-    page.locator('#tags-dialog').get_by_role('checkbox', name=TAG, exact=True).check()
-    page.locator('#close-tags').click()
+    first = page.locator('#list .memory-card').first
+    toggle_tag(open_editor(first), TAG)
+    close_editor(page, first)
     key = focus_memory(page)
-    page.locator('#detail-content .edit-custom-tags').click()
-    expect(page.locator('#tags-dialog')).to_be_visible()
+    detail = page.locator('#detail-content')
+    editor = open_editor(detail)
     before = library_state(page, ACCOUNT)
     capture(page)
     actual_before = page.evaluate('backgroundProbe.actualFileReads')
@@ -161,10 +161,10 @@ def check_import(page, temporary, report, baseline):
 
     # 直接触发保留节点的真实监听，防止仅靠禁用外观掩盖旧闭包仍可写入。
     page.locator('#list .favorite-button').evaluate('button=>button.onclick()')
-    page.locator('#tags-dialog').get_by_role('checkbox', name=TAG, exact=True).evaluate('input=>{input.checked=!input.checked;input.onchange();}')
-    page.locator('#close-tags').click()
+    editor.get_by_role('button', name=TAG, exact=True).evaluate('button=>button.onclick()')
+    close_editor(page, detail)
     page.locator('#list .edit-custom-tags').evaluate('button=>button.onclick()')
-    expect(page.locator('#tags-dialog')).not_to_be_visible()
+    expect(page.locator('.inline-tag-editor')).not_to_be_visible()
     assert library_state(page, ACCOUNT) == before, '加载期间标签或收藏被写入'
     page.evaluate('()=>backgroundProbe.releaseFile()')
     expect(page.locator('#profile')).to_be_enabled(timeout=60000)
@@ -320,6 +320,10 @@ def check(url, baseline=False):
                               ('loading_account', check_loading_account), ('loading_memory_link', check_loading_memory_link)]:
                 context = browser.new_context(viewport={'width': 1440, 'height': 1000})
                 context.add_init_script('('+BOUNDARY_PROBE+')()')
+                # 跨重载门控依赖同一分包哈希；固定站点随附的公开内容，避免在线频道换版。
+                context.route('**/content-config.mjs', lambda route: route.fulfill(
+                    status=200, content_type='text/javascript',
+                    body="export const contentConfig={channelURL:'./content/channel.json'};"))
                 page = context.new_page()
                 errors, uploads = [], []
                 page.on('pageerror', lambda error: errors.append(str(error)))

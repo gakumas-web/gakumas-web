@@ -11,7 +11,8 @@ import {contentManager} from './application/content-manager.mjs';
 import {beginImageView} from './resources.mjs';
 import {showSelectionDetails,closeSelectionDetails} from './ui/selection-details.mjs';
 import {renderAchievementBrowser} from './ui/achievement-browser.mjs';
-import {matchesTag,favoriteRecords} from './domain/personal-library.mjs';
+import {favoriteRecords} from './domain/personal-library.mjs';
+import {inventoryValues,inventoryFilters} from './application/inventory-query.mjs';
 import {setupLibraryUI,tagControls} from './ui/personal-library.mjs';
 import {setupInlineTags} from './ui/inline-tags.mjs';
 import {setupCustomTagExport} from './ui/custom-tag-export.mjs';
@@ -23,7 +24,7 @@ import {AccountDirectoryError} from './domain/account-import.mjs';
 import {resetDeferredContent,releaseDeferredContent,deferredEntry,sizeDeferredEntries} from './ui/deferred-content.mjs';
 import {accountProfile,profileAccountId,validPublicUserId,validProfile,snapshotFitsProfile,maskedAccountId} from './domain/account.mjs';
 import {accountIdentity} from './ui/shared.mjs';
-import {selectionEntries,selectionSkillKey,withoutSecondExclusiveSkills,withoutCommonSelectionItems} from './domain/selection-memories.mjs';
+import {selectionSkillKey,withoutSecondExclusiveSkills,withoutCommonSelectionItems} from './domain/selection-memories.mjs';
 import {setupSelectionOptions,renderSelectionChoices,renderLoadoutChoices,renderInheritanceChoices,selectionCapacity,selectionMemoryEntry} from './ui/selection-memories.mjs';
 import {loadMaster,masterReadyFor,masterLoadingFor,masterDependencies} from './application/master-loader.mjs';
 import {setupContentControls} from './ui/content-controls.mjs';
@@ -38,8 +39,8 @@ import {idolEntry,focusIdol} from './ui/idols.mjs';
 import {skinEntry,showSkin} from './ui/skins.mjs';
 import {supportEntry,focusSupport} from './ui/supports.mjs';
 import {showComparison} from './ui/comparison.mjs';
-import {supportEntries,idolEntries,skinEntries} from './domain/catalog-selectors.mjs';
-import {filterMemories,canCompareMemory,inheritanceSkillKey} from './domain/memories.mjs';
+import {supportEntries} from './domain/catalog-selectors.mjs';
+import {canCompareMemory,inheritanceSkillKey} from './domain/memories.mjs';
 import {isPreviewAccount} from './domain/account.mjs';
 import {profileData,storedProfiles,accountDataSummary,clearAccountData} from './application/storage.mjs';
 
@@ -134,10 +135,10 @@ function persist(){
 }
 
 function tagsFor(kind,key){return state.library?.data[kind]?.[key]??[];}
-function catalogFilters(tab,filters){return {...filters,favorites:state.library?.data.favorites[tab]??[]};}
-function matchesFavorite(kind,key,filters){return filters.ownership!=='favorites'||Boolean(state.library?.data.favorites[kind]?.includes(key));}
-function memoryValues(filters){return filterMemories(state.snapshot,filters,groups,m=>tagsFor('memories',m.key)).filter(m=>matchesTag(state.library?.data,'memories',m.key,filters.customTag)&&matchesFavorite('memories',m.key,filters));}
-function selectionValues(filters){return selectionEntries(state.selectionSnapshot,filters,m=>tagsFor('selectionMemories',m.key)).filter(entry=>matchesTag(state.library?.data,'selectionMemories',entry.memory.key,filters.customTag)&&matchesFavorite('selectionMemories',entry.memory.key,filters));}
+function catalogFilters(tab,filters){return inventoryFilters(tab,filters,state.library?.data);}
+function valuesFor(tab,filters=state.views[tab]){return inventoryValues(tab,filters,{snapshot:state.snapshot,selectionSnapshot:state.selectionSnapshot,library:state.library?.data,groups});}
+function memoryValues(filters){return valuesFor('memories',filters);}
+function selectionValues(filters){return valuesFor('selectionMemories',filters);}
 function tagOptions(){
   const names=state.library?.data.tags??[],available={};
   for(const [tab,rows] of [['memories',state.snapshot?.memories??[]],['selectionMemories',state.selectionSnapshot?.selectionMemories??[]]]){
@@ -235,11 +236,7 @@ function setup(){
     if(tab==='achievements'){updateTabCount(tab);continue;}
     if(tab==='selectionMemories'){updateTabCount(tab,state.selectionSnapshot?selectionValues(filters).length:undefined);continue;}
     if(!state.snapshot||!masterReadyFor(tab)){updateTabCount(tab,null);continue;}
-    const query=filters.query.trim().toLowerCase();
-    const count=tab==='memories'?memoryValues(filters).length:
-      tab==='idolCards'?idolEntries(state.snapshot,query,filters.catalogSort,catalogFilters(tab,filters)).length:
-      tab==='supportCards'?supportEntries(state.snapshot,query,filters.catalogSort,catalogFilters(tab,filters)).length:
-      skinEntries(state.snapshot,query,catalogFilters(tab,filters)).length;
+    const count=valuesFor(tab,filters).length;
     updateTabCount(tab,count);
   }
   renderPendingCatalogCounts();
@@ -271,11 +268,11 @@ function syncControls(){
     setupFilterOptions(state.snapshot,groups,{tab:state.tab});
     if(state.tab==='selectionMemories')setupSelectionOptions(state.selectionSnapshot);
     if(controlsPending){refreshSavedViews();controlsPending=false;}
-    tagOptions();
   }
-  if(state.tab==='memories')syncMemoryFilterOptions(state.snapshot,view());
+  const memoryChoices=state.tab==='memories'?syncMemoryFilterOptions(state.snapshot,view()):null;
   if(state.tab==='supportCards')syncSupportEffectChoices(state.snapshot,view());
   syncFilterControls(view(),state.tab);
+  return memoryChoices;
 }
 function filteredMemories(){return memoryValues(view());}
 function supportPickerAvailability(){
@@ -397,7 +394,15 @@ function setLoading(value){
   loading=value;syncLoadingControls();
   if(!loading&&state.tab==='seasonSimulation')renderSeasonPage();
 }
-function render(){
+function render(){refreshCurrentView({full:true});}
+function currentPageKind(){
+  if(!state.snapshot&&!state.selectionSnapshot)return 'empty';
+  if(state.tab==='seasonSimulation')return 'season';
+  if(state.tab==='achievements')return 'achievements';
+  if(!masterReadyFor(state.tab)&&!['memories','selectionMemories'].includes(state.tab))return 'pending';
+  return 'inventory';
+}
+function renderPageFrame(kind){
   customTagExport?.sync();
   refreshAccountLabels();
   if(seasonComponent&&(seasonProfile!==state.profile||seasonSnapshot!==state.snapshot))resetSeasonPage();
@@ -406,25 +411,27 @@ function render(){
   const achievementContext=$('achievement-account-context');achievementContext.hidden=state.tab!=='achievements'||(!state.snapshot&&!state.selectionSnapshot);
   achievementContext.textContent=t(!state.snapshot&&!state.selectionSnapshot?'公共成就资料可直接浏览；个人达成状态：未导入账号。':state.snapshot?.achievements===undefined?'公共成就资料可直接浏览；当前账号尚未采集成就记录。':'公共成就资料与个人进度分开显示；达成状态以当前账号采集记录为准。');
   beginImageView(state.tab);
-  renderedCatalogContext=currentCatalogContext();
-  refreshFilterUndo();
-  clearTimeout(searchTimer);resetDeferredContent();
+  resetDeferredContent();
   if($('data-dialog').open)renderAccountOverview();
-  const s=state.snapshot??{memories:[]},v=view(),memory=state.tab==='memories',selection=state.tab==='selectionMemories',achievement=state.tab==='achievements',hasData=Boolean(state.snapshot||state.selectionSnapshot);
+  const memory=state.tab==='memories',selection=state.tab==='selectionMemories',achievement=state.tab==='achievements',hasData=Boolean(state.snapshot||state.selectionSnapshot);
   $('season-simulation-view').hidden=state.tab!=='seasonSimulation'||!hasData;
   $('season-picker-region').hidden=state.tab!=='seasonSimulation'||!hasData;if(state.tab!=='seasonSimulation')seasonComponent?.hidePicker?.();
   for(const nav of document.querySelectorAll('[data-tab]'))nav.setAttribute('aria-pressed',String(nav.dataset.tab===state.tab));
-  const memoryChoices=memory&&masterReadyFor('memories')?syncMemoryFilterOptions(state.snapshot,v):null;
-  if(memory)for(const id of ['inheritance-skill-open','inheritance-ability-open','memory-skill-open','memory-item-open'])$(id).disabled=!memoryChoices;
+  if(memory)for(const id of ['inheritance-skill-open','inheritance-ability-open','memory-skill-open','memory-item-open'])$(id).disabled=!masterReadyFor('memories');
   $('empty').hidden=hasData;$('inventory').hidden=!hasData;$('shared-search').hidden=!hasData;
   $('selection-capacity').hidden=!selection;
   $('achievement-browser').hidden=!achievement||!hasData;
   $('filter-toggle').closest('.filters').hidden=achievement;
   syncLoadingControls();
-  if(!hasData){selectionControls();syncMemoryDetailFocus();return;}
-  if(state.tab==='seasonSimulation'){$('inventory').hidden=true;$('shared-search').hidden=true;selectionControls();renderSeasonPage();return;}
-  if(achievement){$('inventory').hidden=true;$('shared-search').hidden=true;refreshAchievementView();return;}
-  if(!masterReadyFor(state.tab)&&!memory&&!selection){$('shared-search').hidden=true;$('filter-toggle').closest('.filters').hidden=true;$('list').replaceChildren();$('previous').disabled=true;$('next').disabled=true;selectionControls();return;}
+  $('inventory').hidden=kind!=='inventory'&&kind!=='pending';
+  $('shared-search').hidden=kind!=='inventory';
+  if(kind==='pending'){
+    $('filter-toggle').closest('.filters').hidden=true;$('list').replaceChildren();$('previous').disabled=true;$('next').disabled=true;
+  }
+  if(kind==='inventory')renderInventoryFrame();
+}
+function renderInventoryFrame(){
+  const memory=state.tab==='memories',selection=state.tab==='selectionMemories';
   $('section-title').textContent={memories:t('回忆'),selectionMemories:t('选拔回忆'),idolCards:t('偶像卡'),supportCards:t('支援卡'),idolCardSkins:t('主题装扮'),achievements:t('成就')}[state.tab];
   $('search-scope').textContent=t('搜索范围：{0}',[$('section-title').textContent]);
   for(const section of document.querySelectorAll('[data-filter-tab]'))section.hidden=section.dataset.filterTab!==state.tab;
@@ -432,19 +439,13 @@ function render(){
   $('idol-filters').hidden=state.tab!=='idolCards';
   $('idol-effect-chips').hidden=state.tab!=='idolCards';
   for(const [container,,,,tab] of CHOICE_GROUPS)$(container).hidden=state.tab!==tab;
-  if(selection){selectionCapacity(state.selectionSnapshot);$('snapshot-meta').textContent=state.selectionSnapshot?t('快照 {0}',[new Date(state.selectionSnapshot.captured_at).toLocaleString(locale(),{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})]):t('尚未采集');}
-  else $('snapshot-meta').textContent=state.snapshot?t('快照 {0}',[new Date(state.snapshot.captured_at).toLocaleString(locale(),{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})]):t('尚未载入');
   $('support-filters').hidden=state.tab!=='supportCards';
-  $('ownership-controls').hidden=memory||selection||achievement;
-  $('tag-controls').hidden=!memory&&!selection;tagOptions();
+  $('ownership-controls').hidden=memory||selection;
+  $('tag-controls').hidden=!memory&&!selection;
   const ownershipOptions=[['all','全部'],['owned','已持有'],['unowned','未持有'],...(state.tab==='idolCardSkins'?[['favorites','仅查看收藏']]:[])];
   $('ownership').replaceChildren(...ownershipOptions.map(([value,label])=>new Option(t(label),value)));
-  $('ownership').value=v.ownership==='favorites'&&state.tab!=='idolCardSkins'?'all':v.ownership;
   $('selection-lock-controls').hidden=!selection;
   $('owned-only-control').hidden=!['idolCards','supportCards','idolCardSkins'].includes(state.tab);
-  $('owned-only').setAttribute('aria-checked',String(v.ownership==='owned'));
-  for(const kind of ['idol','support','memory','selection','skin'])$(kind+'-favorites-only').checked=v.ownership==='favorites';
-  $('memory-locked-only').checked=v.protection==='protected';$('selection-locked-only').checked=v.selectionProtection==='protected';
   $('selection-search-basis').hidden=!selection;
   $('selection-search-basis').textContent=t('HIF 剧本的中间回忆，仅用于 HIF 决赛部分的后续养成');
   $('support-search-basis').hidden=state.tab!=='supportCards';
@@ -452,22 +453,14 @@ function render(){
   for(const control of document.querySelectorAll('[data-rarity-tab]'))control.hidden=control.dataset.rarityTab!==state.tab;
   $('memory-modes').hidden=!memory;
   for(const id of ['memory-skill-all','memory-item-all','selection-skill-all','selection-item-all','support-character-all'])$(id).closest('label').title=t('勾选时需满足全部已选项，未勾选时满足任一项即可。');
-  renderViewChoices(memoryChoices);
-  renderFilterDisclosure();if(achievement)$('advanced-filters').hidden=true;
-  $('sort').closest('label').hidden=!memory;$('idol-sort').closest('label').hidden=memory||selection||achievement;
+  $('sort').closest('label').hidden=!memory;$('idol-sort').closest('label').hidden=memory||selection;
   $('selection-sort-control').hidden=!selection;
-  $('catalog-sort-controls').hidden=memory||selection||achievement;
-  $('catalog-owned-first-control').hidden=memory||selection||achievement;
-  $('catalog-owned-first').setAttribute('aria-checked',String(v.ownedFirst));
+  $('catalog-sort-controls').hidden=memory||selection;
+  $('catalog-owned-first-control').hidden=memory||selection;
   $('filter-panel').hidden=!memory;
   $('search').placeholder=selection?t('搜索角色、技能卡、P 道具或自定义标签'):state.tab==='idolCardSkins'?t('搜索主题、装扮名、角色或卡名'):memory?t('搜索角色、继承技能卡、培养能力或自定义标签'):state.tab==='idolCards'?t('搜索卡名、角色或技能效果'):t('搜索卡名、角色、事件奖励或支援效果');
-  $('search-clear').hidden=!v.query;
-  const values=selection?selectionValues(v):memory?filteredMemories():state.tab==='supportCards'?supportEntries(s,v.query.trim().toLowerCase(),v.catalogSort,catalogFilters('supportCards',v)):state.tab==='idolCardSkins'?skinEntries(s,v.query.trim().toLowerCase(),catalogFilters('idolCardSkins',v)):idolEntries(s,v.query.trim().toLowerCase(),v.catalogSort,catalogFilters('idolCards',v));
-  renderInventoryList(values);
-  renderCurrentFilters();
-  const trainingCount=s.memories.filter(m=>memoryUse(m)==='training').length;
+  const trainingCount=(state.snapshot?.memories??[]).filter(m=>memoryUse(m)==='training').length;
   $('group-summary').textContent=memory?t('培养专用 {0} 条',[trainingCount]):'';
-  selectionControls();syncMemoryDetailFocus();
 }
 function renderViewChoices(memoryChoices){
   const v=view();
@@ -486,10 +479,6 @@ function renderViewChoices(memoryChoices){
     renderCachedControls('memory-loadout',[v.character,v.memoryExamSkill,v.memoryExamItem,v.memoryExamSkillAll,v.memoryExamItemAll],()=>renderLoadoutChoices(v,onFilterChoice,{prefix:'memory',skillKey:'memoryExamSkill',itemKey:'memoryExamItem',choices:memoryChoices,characters:[],createAvailability:pickerAvailability}));
   }
 }
-function currentValues(){
-  const v=view(),s=state.snapshot??{memories:[]},query=v.query.trim().toLowerCase();
-  return state.tab==='selectionMemories'?selectionValues(v):state.tab==='memories'?memoryValues(v):state.tab==='supportCards'?supportEntries(s,query,v.catalogSort,catalogFilters(state.tab,v)):state.tab==='idolCardSkins'?skinEntries(s,query,catalogFilters(state.tab,v)):idolEntries(s,query,v.catalogSort,catalogFilters(state.tab,v));
-}
 function refreshAchievementView(){
   updateTabCount('achievements');
   renderAchievementBrowser($('achievement-browser'),{snapshot:state.snapshot,view:state.views.achievements,ready:masterReadyFor('achievements'),renderVersion:catalogVersion('achievements'),change:()=>{refreshAchievementView();persist();}});
@@ -499,29 +488,44 @@ function refreshDetailNavigation(values=memoryValues(state.views.memories)){
   const index=values.findIndex(memory=>memory.key===state.detail);
   $('detail-prev').disabled=index<=0;$('detail-next').disabled=index<0||index===values.length-1;
 }
-function refreshCurrentView({controls=true}={}){
+function refreshInventoryControls(){
+  const choices=syncControls();
+  tagOptions();
+  const v=view(),snapshot=state.tab==='selectionMemories'?state.selectionSnapshot:state.snapshot;
+  if(state.tab==='selectionMemories')selectionCapacity(snapshot);
+  $('snapshot-meta').textContent=snapshot?t('快照 {0}',[new Date(snapshot.captured_at).toLocaleString(locale(),{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})]):t(state.tab==='selectionMemories'?'尚未采集':'尚未载入');
+  renderViewChoices(choices);
+  if(state.tab==='memories')for(const id of ['inheritance-skill-open','inheritance-ability-open','memory-skill-open','memory-item-open'])$(id).disabled=!choices;
+  $('ownership').value=v.ownership==='favorites'&&state.tab!=='idolCardSkins'?'all':v.ownership;
+  $('owned-only').setAttribute('aria-checked',String(v.ownership==='owned'));
+  for(const kind of ['idol','support','memory','selection','skin'])$(kind+'-favorites-only').checked=v.ownership==='favorites';
+  $('memory-locked-only').checked=v.protection==='protected';$('selection-locked-only').checked=v.selectionProtection==='protected';
+  $('catalog-owned-first').setAttribute('aria-checked',String(v.ownedFirst));
+}
+function refreshCurrentView({controls=true,full=false}={}){
   clearTimeout(searchTimer);refreshFilterUndo();
-  if(state.tab==='achievements'){refreshAchievementView();renderedCatalogContext=currentCatalogContext();return;}
-  if(state.tab==='seasonSimulation'){renderSeasonPage();renderedCatalogContext=currentCatalogContext();return;}
-  if(!state.snapshot&&!state.selectionSnapshot)return;
-  if(!masterReadyFor(state.tab)&&!['memories','selectionMemories'].includes(state.tab))return;
-  const v=view(),context=currentCatalogContext(),contentChanged=!renderedCatalogContext||!sameMasterRequest(context,renderedCatalogContext);
-  if(controls||contentChanged){
-    syncControls();
-    if(state.tab==='selectionMemories')$('snapshot-meta').textContent=state.selectionSnapshot?t('快照 {0}',[new Date(state.selectionSnapshot.captured_at).toLocaleString(locale(),{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})]):t('尚未采集');
-    const choices=state.tab==='memories'&&masterReadyFor('memories')?syncMemoryFilterOptions(state.snapshot,v):null;
-    renderViewChoices(choices);
-    if(state.tab==='memories')for(const id of ['inheritance-skill-open','inheritance-ability-open','memory-skill-open','memory-item-open'])$(id).disabled=!choices;
-    $('ownership').value=v.ownership==='favorites'&&state.tab!=='idolCardSkins'?'all':v.ownership;
-    $('owned-only').setAttribute('aria-checked',String(v.ownership==='owned'));
-    for(const kind of ['idol','support','memory','selection','skin'])$(kind+'-favorites-only').checked=v.ownership==='favorites';
-    $('memory-locked-only').checked=v.protection==='protected';$('selection-locked-only').checked=v.selectionProtection==='protected';
-    $('catalog-owned-first').setAttribute('aria-checked',String(v.ownedFirst));
+  const context=currentCatalogContext(),kind=currentPageKind();
+  const contentChanged=!renderedCatalogContext||!sameMasterRequest(context,renderedCatalogContext);
+  // 页面类型变化需要更新外壳；同页筛选和资料补齐继续复用列表节点。
+  full=full||!renderedCatalogContext||renderedCatalogContext.tab!==state.tab||renderedCatalogContext.kind!==kind;
+  if(full){
+    renderPageFrame(kind);
+    if(kind!=='inventory')syncControls();
   }
-  $('search-clear').hidden=!v.query;renderFilterDisclosure();
-  const values=currentValues();renderInventoryList(values,{preserve:true});renderCurrentFilters();
-  if(state.tab==='memories'){refreshDetailNavigation(values);if(contentChanged&&state.detail)refreshMemoryDetail();}
-  renderedCatalogContext=currentCatalogContext();syncMemoryDetailFocus();
+  if(kind==='inventory'){
+    if(full||controls||contentChanged)refreshInventoryControls();
+    $('search-clear').hidden=!view().query;renderFilterDisclosure();
+    const values=valuesFor(state.tab);
+    renderInventoryList(values,{preserve:!full});renderCurrentFilters();
+    if(state.tab==='memories'){
+      refreshDetailNavigation(values);
+      if(!full&&contentChanged&&state.detail)refreshMemoryDetail();
+    }
+  }else if(kind==='achievements')refreshAchievementView();
+  else if(kind==='season')renderSeasonPage();
+  renderedCatalogContext={...currentCatalogContext(),kind};
+  if(full&&kind!=='achievements')selectionControls();
+  if(kind==='inventory'||kind==='empty')syncMemoryDetailFocus();
 }
 const inventoryKeyFields={memories:'memoryKey',selectionMemories:'selectionKey',idolCards:'idolId',supportCards:'supportId',idolCardSkins:'skinId'};
 function inventoryKey(value,tab){return tab==='memories'?value.key:tab==='selectionMemories'?value.memory.key:value.held[{idolCards:'idolCardId',supportCards:'supportCardId',idolCardSkins:'idolCardSkinId'}[tab]];}
@@ -640,10 +644,15 @@ for(const [id,direction] of [['detail-prev',-1],['detail-next',1]])$(id).onclick
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.querySelector('dialog[open]')&&state.detail)closeDetail(true);});
 // 所有账号入口共用一次安装；旧任务和页面选择在数据准备成功后统一失效。
 function applyAccountSession(session){
-  tagUI.close();inlineTags.close();resetSeasonPage();resetDetail();state.selected.clear();clearFilterUndo();viewRun++;
-  const {warnings,ignoredDetails,...account}=session;Object.assign(state,account);
-  if(state.profile)ensureProfileOption(state.profile);$('profile').value=state.profile??'';
-  setup();syncControls();render();
+  tagUI.close();inlineTags.close();
+  resetSeasonPage();resetDetail();
+  state.selected.clear();clearFilterUndo();
+  viewRun++;
+  const {warnings,ignoredDetails,...account}=session;
+  Object.assign(state,account);
+  if(state.profile)ensureProfileOption(state.profile);
+  $('profile').value=state.profile??'';
+  setup();render();
   for(const warning of warnings)message(t(warning),true);
 }
 for(const id of ['empty-import-account','import-account-directory'])$(id).onclick=()=>$('account-directory-files').click();
@@ -685,7 +694,9 @@ for(const button of document.querySelectorAll('[data-tab]'))button.onclick=()=>{
   if(loading||(!state.snapshot&&!state.selectionSnapshot))return;
   // 手动导航结束链接定位，避免资料就绪后再次打开旧链接并切回原页签。
   if(location.hash)history.replaceState(null,'',location.pathname+location.search);
-  state.tab=button.dataset.tab;viewRun++;resetDetail();syncControls();render();persist();if(state.snapshot||state.selectionSnapshot||state.tab==='achievements')void ensureMaster();
+  state.tab=button.dataset.tab;viewRun++;
+  resetDetail();render();persist();
+  void ensureMaster();
 };
 for(const [id,key] of FILTER_BINDINGS)$(id).addEventListener($(id).matches('button[role=switch]')?'click':id==='search'?'input':'change',()=>{view()[key]=$(id).matches('button[role=switch]')?!view()[key]:$(id).type==='checkbox'?$(id).checked:$(id).value;
   if(key==='selectionLoadoutCollapsed'){
@@ -720,7 +731,7 @@ $('previous').onclick=()=>changePage(-1);$('next').onclick=()=>changePage(1);
 $('clear-selection').onclick=()=>{state.selected.clear();for(const row of $('list').querySelectorAll('.selected')){row.classList.remove('selected');const input=row.querySelector('.pick input');if(input)input.checked=false;}selectionControls();};
 $('compare').onclick=()=>showComparison(state.snapshot.memories.filter(m=>state.selected.has(m.key)));
 function openSeasonMemory(key){
-  state.tab='memories';resetDetail();state.views.memories={...defaults(),query:key,page:0};syncControls();persist();render();
+  state.tab='memories';resetDetail();state.views.memories={...defaults(),query:key,page:0};render();persist();
   const card=$('list').querySelector(`[data-memory-key="${key}"]`);
   if(card){card.classList.add('memory-link-target');card.tabIndex=-1;card.focus({preventScroll:true});card.scrollIntoView({block:'center'});}
 }
@@ -754,9 +765,8 @@ async function completeMasterRequest(request,scope){
     if(changed||(controlsPending&&!['achievements','seasonSimulation'].includes(scope))){
       if(scope==='memories')await prepareMemoryFilterOptions(request.snapshot,state.views.memories);
       if(!sameMasterRequest(request,masterRequest()))return;
-      const firstCatalog=!renderedCatalogContext?.ready&&!['memories','selectionMemories','achievements','seasonSimulation'].includes(scope);
       setup();
-      if(firstCatalog){syncControls();render();}else refreshCurrentView();
+      refreshCurrentView();
     }
     $('load-master').hidden=true;$('master-status').textContent=t('当前页面所需资料已载入。');
   }
@@ -822,7 +832,7 @@ onLocaleChange(()=>{
   $('language').value=locale();
   const expanded=[...document.querySelectorAll('#detail-content details')].map(node=>node.open);
   const savedView=$('saved-view').value;
-  updateStatic();void refreshProfileOptions();setup();syncControls();$('saved-view').value=savedView;$('delete-view').disabled=$('saved-view').value==='';render();
+  updateStatic();void refreshProfileOptions();setup();render();$('saved-view').value=savedView;$('delete-view').disabled=$('saved-view').value==='';
   if(state.detail){
     openDetail(state.snapshot.memories.find(m=>m.key===state.detail));
     document.querySelectorAll('#detail-content details').forEach((node,i)=>{node.open=expanded[i]??node.open;});
@@ -886,7 +896,7 @@ function openMemoryLink(){
   if(profile!==state.profile){ensureProfileOption(profile);$('profile').value=profile;void $('profile').onchange();return true;}
   state.tab=selection?'selectionMemories':'memories';resetDetail();
   state.views[state.tab]={...defaults(),query:/^[a-f0-9]{64}$/.test(key)?key:'',page:0};
-  syncControls();render();
+  render();
   if(masterTasks.has(state.tab)||!masterReadyFor(state.tab))void ensureMaster(true);
   if(loading)return true;
   if(!/^[a-f0-9]{64}$/.test(key)){message(t('回忆链接中的唯一标识无效。'),true);return true;}
@@ -908,7 +918,7 @@ function openSelectionLoadoutLink(){
   const detail=state.selectionSnapshot?.details?.find(row=>row.key===key);
   if(!detail){message(t('该账号未导入这份培养阵容详情。'),true);return true;}
   const memory=state.selectionSnapshot.selectionMemories.find(row=>row.key===key);
-  state.tab='selectionMemories';resetDetail();syncControls();render();persist();message('');showSelectionDetails(detail,memory);return true;
+  state.tab='selectionMemories';resetDetail();render();persist();message('');showSelectionDetails(detail,memory);return true;
 }
 function openCatalogLink(){
   if(openSelectionLoadoutLink())return;
@@ -936,7 +946,7 @@ function openCatalogLink(){
     state.views[field]={...defaults(),ownership:'all',query:held[key]};
     if(support&&params.has('level')){const level=Number(params.get('level'));if(Number.isSafeInteger(level)&&level>=1)state.supportTargets.set(`${state.profile}:${held.supportCardId}`,level);}
   }
-  syncControls();render();(skin?()=>showSkin(held,skinOptions(held)):support?()=>focusSupport(held):()=>focusIdol(held))();
+  render();(skin?()=>showSkin(held,skinOptions(held)):support?()=>focusSupport(held):()=>focusIdol(held))();
 }
 window.addEventListener('hashchange',openCatalogLink);
 $('idol-dialog').addEventListener('close',()=>{if(/^#skin=/.test(location.hash))history.replaceState(null,'',location.pathname+location.search);});

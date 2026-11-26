@@ -7,9 +7,9 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 from browser_artifacts import artifact_path
-from browser_custom_tag_export import account_documents, import_account, write_account
+from browser_account_helpers import account_documents, import_account, write_account
 from browser_static import ROOT
-from browser_tag_updates import close_editor, open_editor, toggle_tag, wait_catalog
+from browser_tag_helpers import close_editor, open_editor, toggle_tag, wait_catalog
 
 ACCOUNT = 'synthetic-inline-tags'
 OTHER_ACCOUNT = 'synthetic-inline-tags-other'

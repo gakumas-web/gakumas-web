@@ -30,6 +30,40 @@ export function optimizationChoiceCatalog(context){
   return {cards,exclusive:cards.filter(choice=>choice.metadata.source==='idol'),items};
 }
 function fail(code){throw Object.assign(new Error(code),{code});}
+
+function optimizationAccountIssues({producerLevel,supportCards}){
+  const issues=[];
+  if(!Number.isSafeInteger(producerLevel)||producerLevel<1)issues.push('optimization_unknown_level');
+  if(supportCards===undefined)issues.push('missing_support_bonus');
+  return issues;
+}
+
+/**
+ * 面板和启动条件共用同一组缺项。专属选择留在编组区域。
+ * @param {{producerLevel: number|null, supportCards: object[]|undefined, stage: {manualMultipliers?: boolean}, manual?: object}} context
+ * @param {{hasCustomizationRules: boolean, mainGrade: number, hasExclusives: boolean}} form
+ */
+export function inspectOptimizationPrerequisites(context,{hasCustomizationRules,mainGrade,hasExclusives}){
+  const contentIssues=[];
+  if(!hasCustomizationRules)contentIssues.push('optimization_unknown_customization_rules');
+  if(contestExtraItemLimit(mainGrade)===null)contentIssues.push('optimization_unknown_item_rules');
+
+  const accountIssues=optimizationAccountIssues(context);
+  const missingMultipliers=context.stage.manualMultipliers&&
+    !['vocal','dance','visual'].every(key=>Number.isFinite(context.manual?.[key])&&context.manual[key]>=0);
+  const multiplierIssue=missingMultipliers?'missing_manual_multipliers':null;
+  const notices=[...contentIssues,...accountIssues];
+  if(multiplierIssue)notices.push(multiplierIssue);
+
+  return {
+    notices,
+    needsAccount:accountIssues.length>0,
+    needsContent:contentIssues.length>0,
+    blockingIssue:contentIssues[0]??accountIssues[0]??
+      (!hasExclusives?'optimization_missing_exclusives':multiplierIssue),
+  };
+}
+
 function roleCustomization(context,role,choice){
   const held=context.idolCards.find(card=>card.idolCardId===choice.idolCardId),exclusiveUnlocked=progressionInfo('idol',held)?.customization?.unlocked===true;
   const customization=contestCustomizationLimits(selectionGrades[role.grade],{exclusiveUnlocked});
@@ -66,8 +100,8 @@ export function validateOptimizationExclusiveReference(context,role){
   return exclusiveReference(role,choice,limits);
 }
 export function buildContestOptimizationInput(context,constraints){
-  if(!Number.isSafeInteger(context.producerLevel)||context.producerLevel<1)fail('optimization_unknown_level');
-  if(context.supportCards===undefined)fail('missing_support_bonus');
+  const [accountIssue]=optimizationAccountIssues(context);
+  if(accountIssue)fail(accountIssue);
   const catalog=optimizationChoiceCatalog(context),exclusive=constraints.roles.map(role=>catalog.exclusive.find(choice=>choice.id===role.exclusiveId));
   if(exclusive.some((choice,index)=>!choice&&constraints.roles[index].exclusiveReference!==undefined))fail('optimization_invalid_exclusive_customization');
   if(exclusive.some(choice=>!choice)||exclusive[0].metadata.ownerCharacterId!==exclusive[1].metadata.ownerCharacterId||exclusive[0].metadata.plan!==exclusive[1].metadata.plan)fail('optimization_exclusive_mismatch');

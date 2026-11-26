@@ -25,12 +25,34 @@ import {openOptimizationChoiceDialog} from './contest-optimization-picker.mjs';
 import {loadoutPreview} from './contest-loadout-library.mjs';
 import {comparisonScore,comparisonRange,scoreQuantile} from './contest-simulation-charts.mjs';
 import {captureSimulationLoadout} from '../application/contest-simulation-history.mjs';
-import {optimizationChoiceCatalog,sortOptimizationExclusives,validateOptimizationExclusiveReference} from '../application/contest-optimization-input.mjs';
+import {
+  inspectOptimizationPrerequisites,optimizationChoiceCatalog,sortOptimizationExclusives,
+  validateOptimizationExclusiveReference,
+} from '../application/contest-optimization-input.mjs';
 import {startContestCompatibilityAudit,OPTIMIZATION_BUDGETS} from '../application/contest-optimization-client.mjs';
 import {readSimulationMultiCore} from '../application/contest-compute-preferences.mjs';
 import {OPTIMIZATION_BUDGET_LIMITS,inspectOptimizationBudget} from '../domain/contest-optimization-budget.mjs';
 
-const errors={optimization_unsupported_fixed:'固定技能、附魔或 P 道具未被引擎支持，请调整配置。',optimization_invalid_exclusive_customization:'当前专属技能附魔不符合持有解锁或评级限制，请调整配置。',optimization_unknown_item_rules:'当前资料缺少 P 道具携带规则，请应用资料更新。',optimization_unknown_customization_rules:'当前资料没有所选评级的附魔规则。',optimization_unknown_level:'当前账号的 P 等级未知，请更新账号快照后搜索。',optimization_exclusive_mismatch:'请选择已持有、同一角色且符合舞台计划的主副专属技能。',optimization_unknown_capacity:'当前资料没有所选评级的容量区间。',optimization_missing_parameters:'请填写编组总 Vo、Da、Vi 和体力。',optimization_invalid_customization_limit:'请检查附魔次数和附魔卡数量上限。',optimization_invalid_items:'P 道具需符合当前角色、计划和持有条件，且不能重复。',optimization_no_feasible_deck:'在当前评级、持有技能和附魔约束下，没有可用的完整编组。',missing_support_bonus:'支援卡持有信息未采集，无法计算当前支援奖励。',missing_manual_multipliers:'请先填写此舞台的 Vo、Da、Vi 比赛倍率。',unsupported_entities:'固定技能或 P 道具尚未完整匹配到模拟引擎。',unsupported_stage:'当前舞台尚不支持模拟。',unsupported_stage_rules:'当前舞台规则尚不支持模拟。',simulation_timeout:'搜索耗时过长，已停止；请降低搜索强度后重试。'};
+const errors={
+  optimization_unsupported_fixed:'固定技能、附魔或 P 道具未被引擎支持，请调整配置。',
+  optimization_invalid_exclusive_customization:'当前专属技能附魔不符合持有解锁或评级限制，请调整配置。',
+  optimization_unknown_item_rules:'当前资料缺少 P 道具携带规则，请应用资料更新。',
+  optimization_unknown_customization_rules:'当前资料没有所选评级的附魔规则。',
+  optimization_unknown_level:'当前账号的 P 等级未知，请更新账号快照后搜索。',
+  optimization_missing_exclusives:'请选择主副回忆的专属技能卡',
+  optimization_exclusive_mismatch:'请选择已持有、同一角色且符合舞台计划的主副专属技能。',
+  optimization_unknown_capacity:'当前资料没有所选评级的容量区间。',
+  optimization_missing_parameters:'请填写编组总 Vo、Da、Vi 和体力。',
+  optimization_invalid_customization_limit:'请检查附魔次数和附魔卡数量上限。',
+  optimization_invalid_items:'P 道具需符合当前角色、计划和持有条件，且不能重复。',
+  optimization_no_feasible_deck:'在当前评级、持有技能和附魔约束下，没有可用的完整编组。',
+  missing_support_bonus:'支援卡持有信息未采集，无法计算当前支援奖励。',
+  missing_manual_multipliers:'请先填写此舞台的 Vo、Da、Vi 比赛倍率。',
+  unsupported_entities:'固定技能或 P 道具尚未完整匹配到模拟引擎。',
+  unsupported_stage:'当前舞台尚不支持模拟。',
+  unsupported_stage_rules:'当前舞台规则尚不支持模拟。',
+  simulation_timeout:'搜索耗时过长，已停止；请降低搜索强度后重试。',
+};
 const format=value=>new Intl.NumberFormat(locale(),{maximumFractionDigits:0}).format(value);
 function budgetError(error){
   if(error.code==='optimization_budget_excessive')return t('计算量上界为 {0} 次，超过单次任务允许的 {1} 次；请降低参数。',[format(error.total),format(error.max)]);
@@ -50,12 +72,22 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
   }});
   function refresh(){
     if(disposed)return;
-    const next=getContext();if(!search.setContext(next))return;
-    formState=readForm();context=next;draw();
+    const next=getContext();
+    if(!search.setContext(next))return;
+    formState=readForm();
+    context=next;
+    draw();
   }
   let poolTask=null;
   function draw(){
-    disposePreview();fillHandle?.cancel();fillHandle=null;poolTask?.cancel();picker?.close();closeRewardPopover();const currentView=++viewId,catalog=optimizationChoiceCatalog(context);
+    disposePreview();
+    fillHandle?.cancel();
+    fillHandle=null;
+    poolTask?.cancel();
+    picker?.close();
+    closeRewardPopover();
+    const currentView=++viewId;
+    const catalog=optimizationChoiceCatalog(context);
     const description=el('p',t('选择偶像、回忆与 P 道具，填写属性后推荐并模拟当前舞台的编组。'),'small muted');
     const candidateHint=el('p',t('候选仅使用当前持有卡与已解锁奖励，非当前转换版本不参与搜索。'),'small muted');
     const prerequisites=el('section','','optimization-prerequisites'),prerequisiteTitle=el('h3',t('开始搜索前')),prerequisiteNotice=el('div'),prerequisiteList=el('ul'),prerequisiteActions=el('div','','optimization-prerequisite-actions');
@@ -89,7 +121,18 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
       const info=characterInfo(id),button=el('button','','recommendation-character'),text=t('{0}（{1} 张偶像卡）',[info.name,count]);
       button.dataset.characterId=id;button.title=text;button.setAttribute('role','radio');button.setAttribute('aria-label',text);characterAccent(button,id);
       const face=illustration(info.face,info.name,'filter-face');face.setAttribute('aria-hidden','true');button.append(face,el('span',String(count),'recommendation-character-count'));
-      button.onclick=()=>{if(characterId===id)return;const before=roleControls.map(control=>control.exclusiveId).join('|');characterId=id;syncCharacters();updateMain();if(before!==roleControls.map(control=>control.exclusiveId).join('|')){changeNotice.textContent=t('已切换模拟偶像，相关专属技能卡已更新。');changeNotice.hidden=false;}updateStale();};
+      button.onclick=()=>{
+        if(characterId===id)return;
+        const before=roleControls.map(control=>control.exclusiveId);
+        characterId=id;
+        syncCharacters();
+        updateMain();
+        if(roleControls.some((control,index)=>before[index]!==control.exclusiveId)){
+          changeNotice.textContent=t('已切换模拟偶像，相关专属技能卡已更新。');
+          changeNotice.hidden=false;
+        }
+        updateStale();
+      };
       button.onkeydown=navigateCharacters;
       characterButtons.push(button);idolGroup.append(button);
     }
@@ -250,7 +293,19 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
     const status=el('p','','optimization-status small muted'),progress=el('progress'),failure=el('div','','optimization-error'),output=el('section','','optimization-output'),stale=el('p',t('约束已调整，以下保留上次结果；重新搜索后更新。'),'optimization-stale small muted');
     status.setAttribute('role','status');status.setAttribute('aria-live','polite');progress.setAttribute('aria-label',t('搜索进度'));stale.hidden=true;
     element.replaceChildren(description,candidateHint,help,prerequisites,form,status,progress,failure,stale,output);
-    readForm=()=>({characterId,params:Object.fromEntries(Object.entries(params).map(([key,input])=>[key,input.value])),roles:roleControls.map(control=>({exclusiveId:control.exclusiveId,exclusiveReference:control.exclusiveReference?structuredClone(control.exclusiveReference):undefined,grade:control.grade.value})),items:[fixedItemId,...extraItemIds],strength:strength.value,seed:seedInput.value,customBudget:customEdited?Object.fromEntries(Object.entries(customInputs).map(([key,input])=>[key,input.value])):undefined});
+    readForm=()=>({
+      characterId,
+      params:Object.fromEntries(Object.entries(params).map(([key,input])=>[key,input.value])),
+      roles:roleControls.map(({exclusiveId,exclusiveReference,grade})=>({
+        exclusiveId,
+        exclusiveReference:exclusiveReference?structuredClone(exclusiveReference):undefined,
+        grade:grade.value,
+      })),
+      items:[fixedItemId,...extraItemIds],
+      strength:strength.value,
+      seed:seedInput.value,
+      customBudget:customEdited?Object.fromEntries(Object.entries(customInputs).map(([key,input])=>[key,input.value])):undefined,
+    });
     const currentSignature=()=>JSON.stringify([search.contextSignature,readForm()]);
     updateStale=()=>{stale.hidden=!search.report||search.reportSignature===currentSignature();sync();onDraftChange();};
     const multiplierPreview=createContestMultiplierController({stage:context.stage,supportCards:context.supportCards,manual:context.manual,onEvent:event=>{
@@ -289,19 +344,66 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
       finally{if(fillHandle===handle)fillHandle=null;if(!disposed&&viewId===currentView){filling=false;sync();}}
     };
     function sync(){
-      retryPool.hidden=!poolFailure;retryPool.disabled=search.running||filling;fields.disabled=search.running||filling||!poolResult;fill.disabled=fillUnavailable||context.supportCards===undefined;fillLabel.textContent=t(filling?'填入中…':'填入参考属性');stop.hidden=!search.running;progress.hidden=!search.running;
-      let exclusiveIssue=null;for(const control of roleControls){if(!control.exclusiveId)continue;try{validateOptimizationExclusiveReference(context,{exclusiveId:control.exclusiveId,exclusiveReference:control.exclusiveReference,grade:Number(control.grade.value)});}catch{exclusiveIssue=errors.optimization_invalid_exclusive_customization;}}
-      const fixedIssues=poolResult?[...roleControls.filter(control=>control.exclusiveReference&&!supportedReference(control.exclusiveReference)).map(control=>catalog.exclusive.find(choice=>choice.id===control.exclusiveId)?.name??control.exclusiveId),...[fixedItemId,...extraItemIds].filter(id=>id&&!poolResult.supported.has(`item:${id}`)).map(id=>itemRewardInfo(id).name)]:[];
-      const missing=(!poolResult?t(poolFailure?'候选准备失败，请重试。当前配置已保留。':'正在准备候选…'):fixedIssues.length?t('固定配置不支持：{0}',[fixedIssues.join('、')]):null)||exclusiveIssue||(!ranks.length?errors.optimization_unknown_customization_rules:contestExtraItemLimit(Number(roleControls[0].grade.value))===null?errors.optimization_unknown_item_rules:!Number.isSafeInteger(context.producerLevel)?errors.optimization_unknown_level:context.supportCards===undefined?errors.missing_support_bonus:roleControls.some(control=>!control.exclusiveId)?'请选择主副回忆的专属技能卡':context.stage.manualMultipliers&&!['vocal','dance','visual'].every(key=>Number.isFinite(context.manual?.[key])&&context.manual[key]>=0)?errors.missing_manual_multipliers:null);
-      const unknownLevel=!Number.isSafeInteger(context.producerLevel),unknownSupports=context.supportCards===undefined,unknownRules=!ranks.length||contestExtraItemLimit(Number(roleControls[0].grade.value))===null;
-      const prerequisitesMissing=[...(!ranks.length?[errors.optimization_unknown_customization_rules]:[]),...(contestExtraItemLimit(Number(roleControls[0].grade.value))===null?[errors.optimization_unknown_item_rules]:[]),...(unknownLevel?[errors.optimization_unknown_level]:[]),...(unknownSupports?[errors.missing_support_bonus]:[]),...(context.stage.manualMultipliers&&!['vocal','dance','visual'].every(key=>Number.isFinite(context.manual?.[key])&&context.manual[key]>=0)?[errors.missing_manual_multipliers]:[])];
-      const nextPrerequisiteSignature=JSON.stringify(prerequisitesMissing);
-      if(nextPrerequisiteSignature!==prerequisiteSignature){prerequisiteList.replaceChildren(...prerequisitesMissing.map(message=>el('li',t(message))));prerequisiteSignature=nextPrerequisiteSignature;}
-      prerequisites.hidden=!prerequisitesMissing.length;updateAccount.hidden=!unknownLevel&&!unknownSupports;updateResources.hidden=!unknownRules;prerequisiteActions.hidden=updateAccount.hidden&&updateResources.hidden;updateAccount.disabled=updateResources.disabled=search.running;
-      availability.hidden=!missing;availability.textContent=missing?t(missing):'';start.disabled=search.running||filling||Boolean(missing)||!customError.hidden;start.textContent=t(search.queued?'等待执行':search.running?'搜索中…':'开始搜索');stop.textContent=t(search.queued?'取消等待':'停止');
+      const busy=search.running||filling;
+      retryPool.hidden=!poolFailure;
+      retryPool.disabled=busy;
+      fields.disabled=busy||!poolResult;
+      fill.disabled=fillUnavailable||context.supportCards===undefined;
+      fillLabel.textContent=t(filling?'填入中…':'填入参考属性');
+      stop.hidden=progress.hidden=!search.running;
+
+      const hasExclusives=roleControls.every(control=>control.exclusiveId);
+      const required=inspectOptimizationPrerequisites(context,{
+        hasCustomizationRules:ranks.length>0,
+        mainGrade:Number(roleControls[0].grade.value),
+        hasExclusives,
+      });
+      const invalidExclusive=roleControls.some(({exclusiveId,exclusiveReference,grade})=>{
+        if(!exclusiveId)return false;
+        try {
+          validateOptimizationExclusiveReference(context,{exclusiveId,exclusiveReference,grade:Number(grade.value)});
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      const unsupportedFixed=poolResult?[
+        ...roleControls.filter(control=>control.exclusiveReference&&!supportedReference(control.exclusiveReference))
+          .map(control=>catalog.exclusive.find(choice=>choice.id===control.exclusiveId)?.name??control.exclusiveId),
+        ...[fixedItemId,...extraItemIds].filter(id=>id&&!poolResult.supported.has(`item:${id}`))
+          .map(id=>itemRewardInfo(id).name),
+      ]:[];
+
+      let missing='';
+      if(!poolResult)missing=t(poolFailure?'候选准备失败，请重试。当前配置已保留。':'正在准备候选…');
+      else if(unsupportedFixed.length)missing=t('固定配置不支持：{0}',[unsupportedFixed.join('、')]);
+      else if(invalidExclusive)missing=t(errors.optimization_invalid_exclusive_customization);
+      else if(required.blockingIssue)missing=t(errors[required.blockingIssue]);
+
+      const nextPrerequisiteSignature=JSON.stringify(required.notices);
+      if(nextPrerequisiteSignature!==prerequisiteSignature){
+        prerequisiteList.replaceChildren(...required.notices.map(code=>el('li',t(errors[code]))));
+        prerequisiteSignature=nextPrerequisiteSignature;
+      }
+      prerequisites.hidden=!required.notices.length;
+      updateAccount.hidden=!required.needsAccount;
+      updateResources.hidden=!required.needsContent;
+      prerequisiteActions.hidden=!required.needsAccount&&!required.needsContent;
+      updateAccount.disabled=updateResources.disabled=search.running;
+
+      availability.hidden=!missing;
+      availability.textContent=missing;
+      start.disabled=busy||Boolean(missing)||!customError.hidden;
+      start.textContent=t(search.queued?'等待执行':search.running?'搜索中…':'开始搜索');
+      stop.textContent=t(search.queued?'取消等待':'停止');
       const unfinished=Object.entries(params).filter(([,input])=>!input.validity.valid).map(([key])=>t(({vocal:'Vo',dance:'Da',visual:'Vi',stamina:'体力'})[key]));
       if(!customError.hidden)unfinished.push(t('自定义搜索参数'));
-      configuration.textContent=[t(roleControls.every(control=>control.exclusiveId)?'主副回忆已配置':'主副回忆尚未配置'),itemCount.textContent,missing?t(missing):unfinished.length?t('待填写或修正：{0}',[unfinished.join('、')]):t('配置完成，可以推荐并模拟')].filter(Boolean).join(' · ');
+      const configurationStatus=missing||(unfinished.length?t('待填写或修正：{0}',[unfinished.join('、')]):t('配置完成，可以推荐并模拟'));
+      configuration.textContent=[
+        t(hasExclusives?'主副回忆已配置':'主副回忆尚未配置'),
+        itemCount.textContent,
+        configurationStatus,
+      ].filter(Boolean).join(' · ');
       advancedTitle.textContent=t('高级搜索设置 · {0} · {1}',[strength.selectedOptions[0].textContent,seedInput.value===''?t('随机种子'):t('种子 {0}',[seedInput.value])]);
     }
     function sourceFor(row,index){

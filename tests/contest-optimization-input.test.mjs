@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {installMaster,contestOwnedSupportRewards} from '../domain/catalog.mjs';
-import {optimizationChoiceCatalog,buildContestOptimizationInput,supportedOptimizationInput,optimizationExclusiveCustomizationLimit,validateOptimizationExclusiveReference} from '../application/contest-optimization-input.mjs';
+import {
+  optimizationChoiceCatalog,buildContestOptimizationInput,supportedOptimizationInput,
+  optimizationExclusiveCustomizationLimit,validateOptimizationExclusiveReference,inspectOptimizationPrerequisites,
+} from '../application/contest-optimization-input.mjs';
 import {createOptimizationProblem,optimizationRandom,optimizationPopulation,optimizationCardKey} from '../domain/contest-optimization.mjs';
 import {selectionGrades} from '../domain/selection-memories.mjs';
 const {communityRules}=JSON.parse(fs.readFileSync(new URL('./fixtures/public-data/reference-data.json',import.meta.url)));
@@ -37,6 +40,47 @@ test('P 等级未知、缺少属性、重复道具与无支援信息不能启动
   assert.throws(()=>buildContestOptimizationInput({...context,supportCards:undefined},constraints),error=>error.code==='missing_support_bonus');
   assert.throws(()=>buildContestOptimizationInput(context,{...constraints,items:['fixed-item','fixed-item']}),error=>error.code==='optimization_invalid_items');
   const missing=structuredClone(constraints);delete missing.roles[0].params.stamina;assert.throws(()=>buildContestOptimizationInput(context,missing),error=>error.code==='optimization_missing_parameters');
+});
+
+test('搜索禁用、缺项列表和补齐入口使用同一组资料与账号判断',()=>{
+  install();
+  const incomplete={
+    ...context,
+    producerLevel:0,
+    supportCards:undefined,
+    stage:{...context.stage,manualMultipliers:true},
+    manual:{vocal:0,dance:1},
+  };
+  const result=inspectOptimizationPrerequisites(incomplete,{
+    hasCustomizationRules:false,mainGrade:999,hasExclusives:false,
+  });
+  assert.deepEqual(result,{
+    notices:[
+      'optimization_unknown_customization_rules','optimization_unknown_item_rules',
+      'optimization_unknown_level','missing_support_bonus','missing_manual_multipliers',
+    ],
+    needsAccount:true,
+    needsContent:true,
+    blockingIssue:'optimization_unknown_customization_rules',
+  });
+  assert.throws(()=>buildContestOptimizationInput(incomplete,constraints),{code:'optimization_unknown_level'});
+});
+
+test('缺专属优先阻止开始，阶段倍率仍显示缺项，零倍率有效',()=>{
+  install();
+  const manual={...context,stage:{...context.stage,manualMultipliers:true}};
+  const form={hasCustomizationRules:true,mainGrade:constraints.roles[0].grade,hasExclusives:false};
+  assert.deepEqual(inspectOptimizationPrerequisites(manual,form),{
+    notices:['missing_manual_multipliers'],
+    needsAccount:false,
+    needsContent:false,
+    blockingIssue:'optimization_missing_exclusives',
+  });
+  const selected={...form,hasExclusives:true};
+  assert.equal(inspectOptimizationPrerequisites(manual,selected).blockingIssue,'missing_manual_multipliers');
+  assert.deepEqual(inspectOptimizationPrerequisites({...manual,manual:{vocal:0,dance:0,visual:0}},selected),{
+    notices:[],needsAccount:false,needsContent:false,blockingIssue:null,
+  });
 });
 test('预校验排除整项不支持的卡，不把它的附魔或槽位索引留在种群中',()=>{
   install();const input=buildContestOptimizationInput(context,constraints),supported=new Set(input.probes.filter(probe=>probe.entry.reference?.id!=='common').map(probe=>probe.key)),filtered=supportedOptimizationInput(input,supported);

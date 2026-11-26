@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
 from browser_artifacts import artifact_path
-from browser_custom_tag_export import account_documents, write_account, import_account
+from browser_account_helpers import account_documents, write_account, import_account
 from browser_static import ROOT
 
 ACCOUNT = 'synthetic-captured-conversions'
