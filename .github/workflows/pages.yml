@@ -72,7 +72,7 @@ jobs:
       - run: pip install -r requirements-build.txt
       - run: python -B -m unittest discover -s tests -p 'test_*.py'
       - run: pip install -r requirements-test.txt
-      - run: python -m playwright install --with-deps chromium
+      - run: python -B -m playwright install --with-deps --only-shell chromium
       - run: python -B tests/browser_content_updates.py
       - run: python -B tests/browser_image_delivery.py
       - run: python -B tests/browser_review_regressions.py
@@ -234,6 +234,7 @@ jobs:
             local/contest-baseline/
           if-no-files-found: ignore
       - name: 保存引擎舞台回归收据
+        id: engine-block-save
         if: >-
           failure() && steps.engine-block-receipt.outputs.recorded == 'true'
           && steps.engine-update-artifact.outcome == 'success' && steps.engine-update-artifact.outputs.artifact-id != ''
@@ -243,6 +244,22 @@ jobs:
         with:
           path: local/engine-block-receipt.json
           key: ${{ inputs.engine_block_receipt_key }}
+      - name: 说明定时引擎更新失败后的重试条件
+        if: failure() && github.event_name == 'schedule' && steps.engine-update.outcome == 'failure'
+        env:
+          RECEIPT_OUTCOME: ${{ steps.engine-block-receipt.outcome }}
+          RECORDED: ${{ steps.engine-block-receipt.outputs.recorded }}
+          CACHE_OUTCOME: ${{ steps.engine-block-save.outcome }}
+        run: |
+          if [ "$RECEIPT_OUTCOME" = skipped ]; then
+            echo '本次不满足收据记录条件。仅定时首轮、资料未变且已固定线上与候选身份的引擎更新可参与去重。'
+          elif [ "$RECORDED" != true ]; then
+            echo '未确认仅有已支持舞台回归，不去重。请核对 engine-update 制品的 report.json 和审计证据。'
+          elif [ "$CACHE_OUTCOME" != success ]; then
+            echo '收据已生成，但证据上传或缓存保存未完成。请核对制品和缓存步骤。'
+          else
+            echo '已尝试保存舞台回归收据。仅后续定时首轮精确命中且核验通过时才会跳过同一候选。'
+          fi >> "$GITHUB_STEP_SUMMARY"
       - name: 保存可复用站点制品
         uses: actions/upload-artifact@v4
         with:

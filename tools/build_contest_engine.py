@@ -417,7 +417,7 @@ def build(source,effects_file,esbuild=None,*,mapping_only=False):
                 # 只转换临时打包副本，已校验的原始 CSV 及其来源哈希保持不变。
                 bundle_source=temp/'source';shutil.copytree(source,bundle_source)
                 for file in (bundle_source/'packages/gakumas-data/csv').glob('*.csv'):
-                    file.write_text(json.dumps(parse_csv(file.read_bytes()),ensure_ascii=False))
+                    file.write_text(json.dumps(parse_csv(file.read_bytes(),table=file.stem),ensure_ascii=False))
             entry_file.write_text(entry.replace('./packages/',str(bundle_source.resolve())+'/packages/'))
             subprocess.run([str(esbuild),str(entry_file),'--bundle','--format=esm','--platform=browser','--target=es2022','--minify','--legal-comments=none','--loader:.csv=json','--alias:gakumas-data='+str((bundle_source/'packages/gakumas-data/index.js').resolve()),'--banner:js=// GakumasTools 模拟引擎；固定来源 '+COMMIT+'；BSD-3-Clause 许可见 THIRD_PARTY.md。','--outfile='+str(ROOT/'domain/upstream-contest-engine.mjs')],check=True)
     def stage_record(row):

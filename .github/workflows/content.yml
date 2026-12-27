@@ -16,21 +16,62 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       changed: ${{ steps.source.outputs.changed }}
-      engine_blocked: ${{ steps.engine-block-receipt.outputs.blocked }}
+      engine_blocked: ${{ steps.stage-preflight.outputs.blocked == 'true' || steps.engine-block-receipt.outputs.blocked == 'true' }}
       engine_block_receipt_key: ${{ steps.source.outputs.engine_block_receipt_key }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # 半小时检测只读取工具、引擎锁和频道配置；发布任务仍检出完整源码。
+          sparse-checkout: |
+            tools
+            resources
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - name: 核对已发布资料与线上频道
         id: source
         run: python -B tools/sync_content.py --check-site
+      - name: 恢复相同舞台列数错误的失败收据
+        id: stage-cache
+        if: steps.source.outputs.stage_column_key != ''
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: local/stage-column-receipt.json
+          key: ${{ steps.source.outputs.stage_column_key }}
+      - name: 复验本轮固定舞台表，首次列数错误阻止构建
+        id: stage-preflight
+        if: steps.source.outputs.stage_column_key != ''
+        env:
+          STAGE_KEY: ${{ steps.source.outputs.stage_column_key }}
+          CANDIDATE_KEY: ${{ steps.source.outputs.stage_candidate_key }}
+          CACHE_HIT: ${{ steps.stage-cache.outcome == 'success' && steps.stage-cache.outputs.cache-hit == 'true' }}
+        run: |
+          args=()
+          if [ "$CACHE_HIT" = true ]; then args+=(--cache-hit); fi
+          python -B tools/contest_engine_block_receipt.py preflight-stage --key "$STAGE_KEY" --candidate-key "$CANDIDATE_KEY" "${args[@]}"
+      - name: 保存舞台预检失败证据与固定引用
+        id: stage-evidence
+        if: failure() && steps.stage-preflight.outcome == 'failure' && steps.stage-preflight.outputs.recorded == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage-column-failure
+          path: |
+            local/content-source/pages-source.json
+            local/content-source/engine-update.json
+            local/stage-column-receipt.json
+          if-no-files-found: error
+      - name: 仅为有证据的舞台预检失败保存收据
+        if: failure() && steps.stage-evidence.outcome == 'success' && steps.stage-evidence.outputs.artifact-id != ''
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: local/stage-column-receipt.json
+          key: ${{ steps.source.outputs.stage_column_key }}
       - name: 恢复同一引擎候选的失败收据
         id: engine-block-cache
-        if: steps.source.outputs.engine_block_receipt_key != ''
+        if: steps.source.outputs.engine_block_receipt_key != '' && steps.source.outputs.stage_column_key == ''
         uses: actions/cache/restore@v6
         continue-on-error: true
         with:
@@ -44,10 +85,11 @@ jobs:
           RECEIPT_KEY: ${{ steps.source.outputs.engine_block_receipt_key }}
         run: python -B tools/contest_engine_block_receipt.py check --key "$RECEIPT_KEY"
       - uses: actions/upload-artifact@v4
-        if: steps.source.outputs.changed == 'true' && steps.engine-block-receipt.outputs.blocked != 'true'
+        if: steps.source.outputs.changed == 'true' && steps.stage-preflight.outputs.blocked != 'true' && steps.engine-block-receipt.outputs.blocked != 'true'
         with:
           name: content-source
           path: local/content-source/*.json
+          if-no-files-found: error
           retention-days: 7
       - name: 保存引擎更新核对报告
         if: always()

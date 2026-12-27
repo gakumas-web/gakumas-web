@@ -1,4 +1,4 @@
-"""记录已完整审计的引擎舞台回归，供相同定时候选去重。"""
+"""分别核对引擎舞台 CSV 预检失败和完整审计回归，供相同定时候选去重。"""
 
 import argparse
 from hashlib import sha256
@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 RECEIPT = Path('local/engine-block-receipt.json')
 KEY_PREFIX = 'contest-engine-stage-block-v1-'
 PACKAGES = ('catalog', 'effects', 'abilities', 'progression')
+STAGE_CSV = 'packages/gakumas-data/csv/stages.csv'
+STAGE_RECEIPT = Path('local/stage-column-receipt.json')
 
 
 def scheduled_first_attempt():
@@ -73,6 +75,68 @@ def failed_ready_stages(audit, ready_ids):
 
 def read_json(path):
     return json.loads(path.read_bytes())
+
+
+def stage_column_failure(root, plan):
+    from contest_engine_tables import StageColumnError, parse_csv
+    from update_contest_engine import git
+
+    files = plan['lock']['files']
+    if STAGE_CSV not in files or 'packages/gakumas-data/json/stages.json' in files:
+        return
+    # inspect 已固定并核对所有文件。这里只读同一 Git 对象，不重新解析 HEAD。
+    commit = plan['selected_commit']
+    raw = git(root/'local/engine-source-cache', 'show', commit + ':' + STAGE_CSV)
+    if digest(raw) != files[STAGE_CSV]:
+        raise ValueError('预检舞台文件与候选来源锁不一致')
+    try:
+        parse_csv(raw, table='stages')
+    except StageColumnError as error:
+        if not error.record.isascii() or not error.record.isdigit() or len(error.record) > 20:
+            raise
+        return {'kind': 'stage_csv_columns', 'commit': commit, 'sha256': digest(raw),
+                'record': error.record, 'expected': error.expected, 'actual': error.actual}
+
+
+def stage_receipt_key(candidate_key, failure):
+    if not failure or not candidate_key.startswith(KEY_PREFIX) or not matches(HASH, candidate_key[len(KEY_PREFIX):]):
+        return ''
+    return 'contest-stage-columns-v1-' + digest(canonical([candidate_key, failure]))
+
+
+def preflight_stage(root, key, candidate_key, cache_hit):
+    from sync_content import write_outputs
+
+    if not scheduled_first_attempt():
+        return
+    failure = stage_column_failure(root, read_json(root/'local/content-source/engine-update.json'))
+    if not failure:
+        return
+    if not key or stage_receipt_key(candidate_key, failure) != key:
+        raise ValueError('舞台列数错误与本次固定输入不一致')
+    path = root/STAGE_RECEIPT
+    proof = {'key': key, 'failure': failure}
+    run_id = os.environ['GITHUB_RUN_ID']
+    reason = f"舞台 CSV 记录 {failure['record']} 列数异常：预期 {failure['expected']}，实际 {failure['actual']}"
+    if cache_hit and not path.is_symlink() and path.is_file() and path.stat().st_size <= 4096:
+        try:
+            prior = read_json(path)
+            first = prior.get('run_id') if isinstance(prior, dict) else None
+            if (isinstance(first, str) and first.isascii() and first.isdigit() and 0 < int(first) < int(run_id)
+                    and canonical(prior) == canonical({**proof, 'run_id': first})):
+                url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{first}/attempts/1"
+                with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
+                    output.write(f'固定输入未变，预检再次确认{reason}。跳过重复构建，未发布，保留线上版本。[首次失败]({url})\n')
+                write_outputs({'blocked': True})
+                return
+        except (OSError, ValueError):
+            print('舞台列数失败收据不可用，本次预检仍按失败处理。')
+    # 已恢复的文件不能成为写入目标；缺失或损坏的证据不能使本轮通过。
+    if not cache_hit and run_id.isascii() and run_id.isdigit():
+        with path.open('xb') as output:
+            output.write(canonical({**proof, 'run_id': run_id}) + b'\n')
+        write_outputs({'recorded': True})
+    raise ValueError(reason)
 
 
 def record_receipt(root, expected_key, web_commit, run_id):
@@ -147,10 +211,16 @@ def main():
     from sync_content import write_outputs
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('check', 'record'))
+    parser.add_argument('mode', choices=('check', 'record', 'preflight-stage'))
     parser.add_argument('--key', required=True)
+    parser.add_argument('--candidate-key')
+    parser.add_argument('--cache-hit', action='store_true')
     args = parser.parse_args()
     if not scheduled_first_attempt():
+        return
+    # 与可选审计缓存不同，预检本身的失败必须传递给工作流。
+    if args.mode == 'preflight-stage':
+        preflight_stage(ROOT, args.key, args.candidate_key, args.cache_hit)
         return
     try:
         if args.mode == 'record':

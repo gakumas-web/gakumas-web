@@ -403,13 +403,23 @@ CURRENT_CONTENT_INPUTS=('GAKUMAS_CONTEST_UPDATE_CONTENT','GAKUMAS_CONTEST_UPDATE
 class CurrentContentUpdateTest(unittest.TestCase):
     def test_same_identity_source_name_and_cost_correction_runs_real_candidate_pipeline(self):
         from content_contract import validate_manifest,validate_part
-        from build_contest_engine import canonical,digest
+        from build_contest_engine import canonical,digest,reviewed_identity
         content=Path(os.environ[CURRENT_CONTENT_INPUTS[0]]).resolve()
         manifest=validate_manifest((content/'manifest.json').read_bytes())
         for name in manifest['files']:validate_part(name,(content/name).read_bytes(),manifest)
         original=json.loads((content/'effects.json').read_text());master=copy.deepcopy(original)
-        row=next(row for row in master['tables']['ProduceCard'] if row['id']=='p_card-02-ido-3_086' and row['upgradeCount']==0)
-        old=copy.deepcopy(row);row['name']+=' (current-content regression)';row['definition']['name']=row['name'];row['definition']['stamina']+=1
+        old=next(row for row in original['tables']['ProduceCard'] if row['id']=='p_card-02-ido-3_086' and row['upgradeCount']==0)
+        key=canonical([old['id'],old['upgradeCount']])
+        mapping='tools/contest-engine-reviewed-mappings.json'
+        reviewed=engine.read(engine.ROOT/mapping)['cards'][key]
+        # 本期原始记录可能已修订；核对固定身份，不能把本期摘要当作人工登记时的摘要。
+        identity=reviewed['identity']
+        self.assertEqual(reviewed_identity('cards',old,identity['engine']),identity)
+        row=next(row for row in master['tables']['ProduceCard'] if row['id']==old['id'] and row['upgradeCount']==old['upgradeCount'])
+        row['name']+=' (current-content regression)';row['definition']['name']=row['name'];row['definition']['stamina']+=1
+        self.assertNotEqual(digest(row),digest(old))
+        restored=copy.deepcopy(row);restored['name']=old['name'];restored['definition']['name']=old['definition']['name'];restored['definition']['stamina']-=1
+        self.assertEqual(digest(restored),digest(old))
         master['revision']=digest({key:value for key,value in master.items() if key not in ('scope','revision')})
         fixed={name:sha((engine.ROOT/name).read_bytes()) for name in engine.OUTPUTS}
         with TemporaryDirectory() as temporary:
@@ -428,9 +438,16 @@ class CurrentContentUpdateTest(unittest.TestCase):
                                  engine.read(os.environ[CURRENT_CONTENT_INPUTS[1]]),baseline_snapshot=Path(os.environ[CURRENT_CONTENT_INPUTS[2]]))
             self.assertTrue(report['updated']);self.assertFalse(report['applied'])
             built=engine.read(workspace/'update/build.json');audit=engine.read(workspace/'update/audit.json')
-            key=canonical([row['id'],row['upgradeCount']]);resolution=next(value for value in built['reviewedMappingResolutions'] if value['key']==key)
+            resolution=next(value for value in built['reviewedMappingResolutions'] if value['mappingKind']=='cards' and value['key']==key)
             self.assertEqual(resolution['resolution'],'reviewed_identity_preserved')
-            self.assertEqual(resolution['sourceSha256'],digest(row));self.assertEqual(resolution['reviewedSourceSha256'],digest(old))
+            self.assertEqual(resolution['reviewedSourceSha256'],reviewed['sourceSha256'])
+            self.assertEqual(resolution['reviewedEngineSha256'],reviewed['engineSha256'])
+            self.assertEqual(resolution['reviewedIdentity'],identity)
+            self.assertEqual(resolution['candidateIdentity'],identity)
+            self.assertEqual(resolution['identityEvidence'],reviewed['identityEvidence'])
+            self.assertEqual(resolution['sourceSha256'],digest(row))
+            candidate=engine.read(workspace/'update/candidate'/mapping)['cards'][key]
+            self.assertEqual(candidate,{**reviewed,'sourceSha256':digest(row),'engineSha256':resolution['engineSha256']})
             self.assertTrue(audit['candidatePoolChecked']);self.assertEqual(audit['summary']['unsupported'],0)
             self.assertEqual(audit['summary']['stageFailures'],0);self.assertEqual(audit['newUnsupported'],[])
             self.assertEqual(next(value['fingerprint'] for value in audit['auditedRecords'] if value['table']=='ProduceCard' and value['id']==row['id'] and value['upgradeCount']==0),digest(row))

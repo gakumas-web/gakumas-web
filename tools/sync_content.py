@@ -123,8 +123,11 @@ def main():
     else:
         config = json.loads(CONFIG.read_text())
         changed = True
-        key = ''
+        audit_key = ''
+        candidate_key = ''
+        stage_key = ''
         if args.check_site:
+            from contest_engine_block_receipt import scheduled_first_attempt, stage_column_failure, stage_receipt_key
             from update_contest_engine import deployed_lock, inspect, write
             site_url = config['site_url']
             channel, channel_sha = online_channel(site_url)
@@ -134,9 +137,17 @@ def main():
             write(args.output.parent/'engine-update.json', plan)
             engine_changed = (previous or {}).get('commit') != plan['selected_commit']
             changed = content_changed or engine_changed
-            if engine_changed and not content_changed:
-                key = online_receipt_key(site_url, source, plan, previous, channel_sha)
-        write_outputs({'ready': True, 'changed': changed, 'engine_block_receipt_key': key})
+            if engine_changed and previous and channel_sha and scheduled_first_attempt():
+                failure = stage_column_failure(ROOT, plan)
+                # 新资料也能复验列数错误，但不能继承仅针对线上资料的完整审计结论。
+                if failure or not content_changed:
+                    candidate_key = online_receipt_key(site_url, source, plan, previous, channel_sha)
+                    stage_key = stage_receipt_key(candidate_key, failure)
+                    if not content_changed:
+                        audit_key = candidate_key
+        write_outputs({'ready': True, 'changed': changed, 'engine_block_receipt_key': audit_key,
+                       'stage_candidate_key': candidate_key if stage_key else '',
+                       'stage_column_key': stage_key})
         state = 'changed' if changed else 'unchanged'
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(source, ensure_ascii=False, indent=2)+'\n')
