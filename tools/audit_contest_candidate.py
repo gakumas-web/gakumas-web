@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 from content_contract import MAX_PART, MAX_TOTAL, SCOPES, validate_part
-from contest_engine_tables import read_table
+from contest_engine_tables import read_table, valid_quarantine_report
 import update_contest_engine as production
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -290,8 +290,9 @@ def check_audit_result(audit, expected, missing, returncode, *, baseline_ready_i
             for key in ('total', 'supported', 'unsupported', 'newUnsupported', 'resolved', 'stageFailures')):
         raise AuditError('audit_report_invalid')
     failures = [row for row in checks if not row['supported']]
-    if (summary['stageFailures'] != len(failures)
-            or summary['supported'] + summary['unsupported'] != summary['total']
+    if (not valid_quarantine_report(audit) or summary['stageFailures'] != len(failures)
+            or summary['supported'] + summary['unsupported'] + summary['quarantined'] != summary['total']
+            or summary['unsupported'] != len(audit.get('unsupported', []))
             or summary['newUnsupported'] != len(audit.get('newUnsupported', []))):
         raise AuditError('audit_report_invalid')
     if summary['newUnsupported']:
@@ -337,7 +338,7 @@ def audit_candidate(candidate_content, baseline_content, engine_commit, auditor_
               'candidate_manifest_sha256': None, 'baseline_manifest_sha256': None, 'upstream_commit': None,
               'auditor': None, 'engine': {'repository': 'gakumas-tools/gakumas-tools', 'commit': engine_commit, 'lock_sha256': None},
               'compatibility_baseline_sha256': None, 'expectedStageIds': [], 'stageChecks': [],
-              'summary': {}, 'candidatePoolChecked': False, 'auditedRecords': [], 'pendingStages': [],
+              'summary': {}, 'candidatePoolChecked': False, 'auditedRecords': [], 'quarantinedCards': [], 'pendingStages': [],
               'baselineReadyStageIds': [], 'baselineGuardStageIds': [], 'newlyReadyStageIds': [],
               'baselineEngine': None, 'missing_stage_ids': [], 'issues': []}
     try:
@@ -436,6 +437,10 @@ def audit_candidate(candidate_content, baseline_content, engine_commit, auditor_
         report['stageChecks'], report['summary'] = audit.get('stageChecks', []), audit.get('summary', {})
         report['candidatePoolChecked'] = audit.get('candidatePoolChecked') is True
         report['auditedRecords'] = audit.get('auditedRecords', [])
+        report['quarantinedCards'] = audit.get('quarantinedCards', [])
+        built = read_json((output / 'engine-build.json').read_bytes(), 'engine_build_invalid')
+        if canonical(built.get('quarantinedCards')) != canonical(report['quarantinedCards']):
+            raise AuditError('quarantine_build_mismatch')
         report['pendingStages'] = audit.get('pendingStages', [])
         report['state'] = check_audit_result(audit, expected, report['missing_stage_ids'], returncode,
                                              baseline_ready_ids=report['baselineReadyStageIds'])

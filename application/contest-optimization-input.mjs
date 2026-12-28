@@ -1,5 +1,6 @@
 import {contestCustomizationCatalog,contestSimulationReference,contestOwnedSupportRewards,cardCustomizations,progressionInfo,idolInfo} from '../domain/catalog.mjs';
 import {contestChoiceOwned,contestCustomizationValid} from '../domain/contest-loadout.mjs';
+import {contestCardIssue,rejectContestCardIssue} from '../domain/contest-card-availability.mjs';
 import {contestCardCost,contestCapacityStatus} from '../domain/contest-card-cost.mjs';
 import {contestExtraItemLimit} from '../domain/contest-item-rules.mjs';
 import {selectionGrades} from '../domain/selection-memories.mjs';
@@ -21,13 +22,22 @@ export function optimizationChoiceCatalog(context){
   const catalog=contestCustomizationCatalog(),ownership={idolCardIds:new Set(context.idolCards.map(card=>card.idolCardId)),supportCardIds:new Set((context.supportCards??[]).map(card=>card.supportCardId)),producerLevel:context.producerLevel};
   const supportRewards=contestOwnedSupportRewards(context.supportCards),excluded=new Set(context.conversionRules?.excludedCardIds??[]),stagePlan=context.stage.planType.replace('ProducePlanType_','');
   const matchesPlan=choice=>stagePlan==='Common'||choice.metadata.plan===stagePlan||choice.metadata.plan==='Common';
-  const cards=catalog.cards.filter(choice=>matchesPlan(choice)&&!excluded.has(choice.id)&&contestChoiceOwned(choice,ownership,'')&&(choice.metadata.source!=='support'||supportRewards.cards.has(choice.id)));
+  const cards=[];let excludedIssue=null;
+  for(const choice of catalog.cards){
+    if(!matchesPlan(choice)||excluded.has(choice.id)||!contestChoiceOwned(choice,ownership,'')||choice.metadata.source==='support'&&!supportRewards.cards.has(choice.id))continue;
+    const versions=choice.versions.filter(version=>{
+      const issue=contestCardIssue(version);
+      if(issue)excludedIssue=issue;
+      return !issue;
+    });
+    if(versions.length)cards.push({...choice,versions});
+  }
   const items=catalog.items.filter(choice=>{
     if(!matchesPlan(choice)||choice.metadata.use!=='battle')return false;
     const definition=contestSimulationReference('item',choice.id).record?.definition;
     return choice.metadata.source==='idol'?ownership.idolCardIds.has(definition?.originIdolCardId||definition?.originPrimaStellaIdolCardId):choice.metadata.source==='support'&&supportRewards.items.has(choice.id);
   }).map(choice=>({...choice,definition:contestSimulationReference('item',choice.id).record.definition}));
-  return {cards,exclusive:cards.filter(choice=>choice.metadata.source==='idol'),items};
+  return {cards,exclusive:cards.filter(choice=>choice.metadata.source==='idol'),items,excludedIssue};
 }
 function fail(code){throw Object.assign(new Error(code),{code});}
 
@@ -100,6 +110,7 @@ export function validateOptimizationExclusiveReference(context,role){
   return exclusiveReference(role,choice,limits);
 }
 export function buildContestOptimizationInput(context,constraints){
+  for(const role of constraints.roles)rejectContestCardIssue(contestCardIssue(role.exclusiveReference),'optimization_unsupported_fixed');
   const [accountIssue]=optimizationAccountIssues(context);
   if(accountIssue)fail(accountIssue);
   const catalog=optimizationChoiceCatalog(context),exclusive=constraints.roles.map(role=>catalog.exclusive.find(choice=>choice.id===role.exclusiveId));
@@ -156,11 +167,14 @@ export function buildContestOptimizationInput(context,constraints){
   for(const item of items){const key=`item:${item.id}`;probes.set(key,{key,kind:'item',entry:contestSimulationReference('item',item.id)});fixedProbes.push(key);}
   for(const role of constraints.roles)if(role.exclusiveReference){const reference=role.exclusiveReference,base={...reference,customizes:[]};for(const probe of [base,...reference.customizes.map(value=>({...base,customizes:[value]}))])fixedProbes.push(optimizationCardKey(probe));}
   const excluded=new Set(context.conversionRules?.excludedCardIds??[]);
-  for(const deck of context.stage.decks??[])if(deck.planType===`ProducePlanType_${plan}`)for(const card of deck.produceCards)if(!excluded.has(card.id)){const key=optimizationCardKey(card);probes.set(key,{key,entry:contestSimulationReference('card',card)});fixedProbes.push(key);}
+  for(const deck of context.stage.decks??[])if(deck.planType===`ProducePlanType_${plan}`)for(const card of deck.produceCards)if(!excluded.has(card.id)){
+    rejectContestCardIssue(contestCardIssue(card),'optimization_unsupported_fixed');
+    const key=optimizationCardKey(card);probes.set(key,{key,entry:contestSimulationReference('card',card)});fixedProbes.push(key);
+  }
   return {variants,roles,fixedProbes,probes:[...probes.values()],missingCosts:[...missingCosts],plan};
 }
 export function supportedOptimizationInput(input,supported){
   const variants=[],indices=new Map();
-  for(const [index,variant] of input.variants.entries())if(variant.probes.every(key=>supported.has(key))){indices.set(index,variants.length);variants.push(variant);}
+  for(const [index,variant] of input.variants.entries())if(!contestCardIssue(variant.reference)&&variant.probes.every(key=>supported.has(key))){indices.set(index,variants.length);variants.push(variant);}
   return {variants,roles:input.roles.map(role=>({...role,allowed:role.allowed.map(values=>values.filter(index=>indices.has(index)).map(index=>indices.get(index)))}))};
 }

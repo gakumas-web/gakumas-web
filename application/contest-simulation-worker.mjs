@@ -1,11 +1,19 @@
 import {suggestContestParameters,previewContestMultipliers,validateContestOptimizationOptions,runContestSimulation,sampleContestScores,sampleContestScoreBatch,createContestSimulationSession,runContestSimulationBatch,finishContestSimulationBatches} from '../domain/contest-engine-runner.mjs';
 
 import {recommendationUncertainty} from '../domain/contest-recommendations.mjs';
+import {contestEngineMap} from '../domain/contest-engine-map.mjs';
+import {features} from './features.mjs';
 
 const sessions=new Map();
 
 // 工作者只接收本次编组的最小投影，不访问账号存储或网络接口。
 self.onmessage=async({data})=>{
+  // 新部署后旧页签可能才创建 Worker；先比对实际映射，不能把整批候选误报为未支持。
+  const expected=data.contestEffectsSha256;
+  if((expected!==undefined||features.contestEffectsSha256!==undefined)&&(!expected||expected!==contestEngineMap.source.effectsSha256)){
+    self.postMessage({type:'error',code:'contest_engine_version_mismatch',details:[]});
+    return;
+  }
   try{
     const progress=completed=>self.postMessage({type:'progress',completed});
     if(data.mode==='multipliers'){const result=await previewContestMultipliers(data.request);self.postMessage({type:'result',result});return;}

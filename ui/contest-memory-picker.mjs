@@ -1,4 +1,6 @@
 import {createChoiceNavigation} from './choice-navigation.mjs';
+import {contestLoadoutIssue} from '../domain/contest-card-availability.mjs';
+import {contestCardIssueText} from './contest-card-availability.mjs';
 import {choiceFilterIcons} from './choice-filter-icons.mjs';
 import {updateSkillCustomizationBadge} from './memory-skill-badges.mjs';
 import {contestExtraItemLimit} from '../domain/contest-item-rules.mjs';
@@ -144,7 +146,9 @@ export function openContestMemoryPicker({rows,stagePlanType,requiredCharacterId,
     if(!visible.length)list.append(el('p',t('没有匹配选项'),'empty-result'));
     for(const {memory,multipliers} of visible.slice(page*size,(page+1)*size)){
       const option=memoryContestCard(memory,multipliers),disabled=usedKeys.has(memory.key)&&memory.key!==selectedKey;option.dataset.memoryKey=memory.key;option.dataset.character=memory.characterId;option.dataset.plan=String(memory.planType);option.dataset.flows=memoryFlows(memory).join(' ');option.setAttribute('aria-disabled',String(disabled));option.classList.toggle('selected',memory.key===selectedKey);
-      const footer=el('div','','contest-memory-choice-footer'),choose=el('button',t(disabled?'已在其他槽位':memory.key===selectedKey?'已选择':'选择'),'contest-memory-choose');choose.disabled=disabled;choose.setAttribute('aria-label',t('选择回忆')+' · '+title(memory));
+      const issue=contestLoadoutIssue([memory]);
+      if(issue)option.append(el('p',contestCardIssueText(issue),'small muted'));
+      const footer=el('div','','contest-memory-choice-footer'),choose=el('button',t(disabled?'已在其他槽位':memory.key===selectedKey?'已选择':'选择'),'contest-memory-choose');choose.disabled=disabled;choose.setAttribute('aria-label',t('选择回忆')+' · '+title(memory)+(issue?' · '+contestCardIssueText(issue):''));
       const apply=()=>{if(disabled)return;closeRewardPopover();onSelect(memory);picker.close();};choose.onclick=apply;option.onclick=event=>{if(!event.target.closest('button,a,input,select,summary,[popover]'))apply();};footer.append(choose);option.querySelector('.memory-card-topline').append(footer);list.append(option);
 
     }

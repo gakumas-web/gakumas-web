@@ -10,7 +10,7 @@
 2. 对实际交付目录执行审计：
 
    ```sh
-   npm run audit:engine -- --site dist --baseline-snapshot local/contest-baseline/baseline.json --baseline tools/contest-engine-compatibility-baseline.json --report local/contest-engine-audit.json
+   npm run audit:engine -- --site dist --require-paired-effects --baseline-snapshot local/contest-baseline/baseline.json --baseline tools/contest-engine-compatibility-baseline.json --report local/contest-engine-audit.json
    ```
 
 3. 检查报告中的 `candidatePoolChecked`、`newUnsupported`、`stageChecks` 和 `pendingStages`。全部技能卡、附魔与 P 道具始终完成真实审计。新舞台明确缺少参考或引擎记录时仅将模拟标为待补，允许基础资料正常发布；已就绪舞台不得降级为待补。定义变化、新增不支持项、回合或规则不一致、内容哈希错误、程序缺失及真实执行失败仍阻止发布。
@@ -21,6 +21,16 @@
    ```
 
 基准表示已记录的限制，不表示这些条目已支持。不要为通过发布检查而无条件覆盖基准。GitHub Pages 工作流对新构建与复用制品都执行上述检查，并保存 `contest-engine-audit` 报告制品。
+
+最终站点必须使用 `--require-paired-effects`，不能同时指定 `--program`。审计器直接读取交付目录的 `application/features.mjs` 与 `domain/contest-engine-map.mjs`，要求 `features.contestEffectsSha256`、映射的 `source.effectsSha256` 与频道实际引用的 `effects.json` 文件 SHA-256 三者一致。旧制品缺少标记时须重建，不能仅凭候选池通过而发布。首次草稿及单独指定程序的候选审计不启用此选项，允许在更新映射前暂时使用不同版本。
+
+### 单卡费用隔离
+
+仅「頭上に注意！」未强化、无附魔版本（`p_card-02-sup-3_182`，强化 0）允许在公开基础体力为 2、上游 801 仍扣 4 时只发布资料。生成器须核对唯一同名、结构、独立费用冲突及公开记录与上游原始行的完整固定指纹。该版本不写入正常映射，模拟和搜索校验仍拒绝使用它；强化版及其它卡片继续正常校验。任一指纹改变都不能沿用隔离。上游费用修正后须重新生成映射、运行回归与完整审计，通过才能恢复计算。
+
+该档公开体力为 2 时，自动恢复只接受同一公开指纹、唯一同名的 801，且上游原始行仅将 `cost-=4` 改为 `cost-=2`。核验时将费用还原为旧值再比对完整指纹；空值、动态表达式、额外动作或其它字段变化须重新审核，不能按名称或旧人工映射恢复。原体力为 4 的历史资料仍按原规则校验。
+
+报告中 `quarantinedCards` 单列该项的双侧指纹、身份、费用及 `stamina_mismatch` 原因。`summary.quarantined` 只能为 0 或 1，`supported + unsupported + quarantined = total`。隔离不计入 `auditedRecords`、普通不支持项或兼容性基准；`passed` 表示资料通过发布门禁，并非隔离卡可以模拟。`--strict` 有隔离也返回失败。额外不支持项、冲突证据不一致和既有舞台回归仍按原规则阻断。
 
 排查本地源码时可增加 `--program .`，复用站点中的公开资源但校验当前源码；正式发布不使用这个参数。要求零不支持项时增加 `--strict`，任何不支持项都会返回非零退出码。报告包含内容版本、分包哈希、引擎引用提交、程序与映射哈希，以及逐项 ID、名称、原因和定义指纹，可用于定位与比较。
 

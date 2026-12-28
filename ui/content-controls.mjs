@@ -7,6 +7,7 @@ import {contentManager,readBounded} from '../application/content-manager.mjs';
 import {contentLimits,ContentError} from '../domain/content-contract.mjs';
 
 export function setupContentControls({loaded=()=>{},canReload=()=>true}={}){
+  const mismatchMessage=()=>t('资料与模拟程序版本不一致，请刷新页面或使用配套的资料包。');
   let busy=false,importError='';
   function render(){
     const state=contentManager.status(),working=busy||['checking','downloading','verifying','saving'].includes(state.phase);
@@ -17,6 +18,7 @@ export function setupContentControls({loaded=()=>{},canReload=()=>true}={}){
     if(state.availableVersion)status=t('资料 {0} 已准备好，应用后刷新页面。',[state.availableVersion]);
     if(state.version&&!state.cached)status=t('资料已载入，浏览器未能保存离线副本。');
     if(state.error)status=t(!state.version?'尚未取得公共资料，可导入内容包。':state.error==='content_web_too_old'?'新资料需要更新 Web，当前资料继续保留。':state.error==='content_cache_failed'?'无法保存新资料，当前资料继续保留。':'资料更新未完成，已有资料仍可使用。');
+    if(state.error==='content_engine_mismatch')status=mismatchMessage();
     if(importError)status=importError;
     $('content-status').textContent=status;
     $('content-status').classList.toggle('is-error',Boolean(state.error||importError));
@@ -117,7 +119,7 @@ export function setupContentControls({loaded=()=>{},canReload=()=>true}={}){
       const stream=header[0]===31&&header[1]===139?file.stream().pipeThrough(new DecompressionStream('gzip')):file.stream();
       const bytes=await readBounded(new Response(stream),contentLimits.bundle);
       await contentManager.importBundle(bytes);if(contentManager.status().version)await loaded();
-    }catch(error){importError=t(error.message==='content_web_too_old'?'这份资料需要更新 Web，现有资料未替换。':'内容包格式或校验不通过，现有资料未替换。');}
+    }catch(error){importError=error.message==='content_engine_mismatch'?mismatchMessage():t(error.message==='content_web_too_old'?'这份资料需要更新 Web，现有资料未替换。':'内容包格式或校验不通过，现有资料未替换。');}
     finally{busy=false;render();renderImages();}
   };
   $('content-apply').onclick=()=>{if(canReload())location.reload();};

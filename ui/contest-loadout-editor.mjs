@@ -1,4 +1,6 @@
 import {updateSkillCustomizationBadge} from './memory-skill-badges.mjs';
+import {contestCardIssue} from '../domain/contest-card-availability.mjs';
+import {contestCardIssueText} from './contest-card-availability.mjs';
 import {conversionChoiceAvailable,conversionChoiceEnabled} from '../domain/card-conversions.mjs';
 import {loadCardConversions} from '../application/card-conversion-preferences.mjs';
 import {createContestCustomizationStepper} from './contest-customization-stepper.mjs';
@@ -99,6 +101,8 @@ export function openContestLoadoutEditor({profile,catalog,memory,memoryIndex,slo
     customizer.replaceChildren();
     if(!selected)return;
     const choice=selected,reference=referenceFor(choice),data=cardCustomizations(reference);
+    const issue=contestCardIssue(reference);
+    if(issue){error.textContent=contestCardIssueText(issue);error.hidden=false;apply.disabled=true;return;}
     const preview=el('button','','contest-selected-card'),previewSlot=el('div','','contest-selected-card-slot'),settings=el('div','','contest-customizer-settings');preview.setAttribute('aria-label',cardInfo(reference,memory.characterId).name);previewSlot.append(preview);supportHint(preview,()=>cardPopover(choice),{container:previewSlot});customizer.append(previewSlot,settings);
     const options=el('div','','contest-customizer-options'),controls=[];settings.append(options);
     if(reference.customizes.some(value=>!data?.options.some(option=>option.id===value.id)))customizer.append(el('p',t('未收录的当前附魔会保留；切换技能卡后清除。'),'small muted'));
@@ -143,6 +147,11 @@ export function openContestLoadoutEditor({profile,catalog,memory,memoryIndex,slo
         const wrapper=el('div','','selection-filter-choice contest-loadout-choice'),button=el('button','','contest-loadout-art'),art=el('span','','support-reward-art');
         wrapper.dataset.choiceKind=isCard?'cards':'items';wrapper.dataset.choiceId=choice.id;wrapper.dataset.source=choice.metadata.source;wrapper.dataset.plan=choice.metadata.plan;wrapper.dataset.owner=choice.metadata.ownerCharacterId??'';wrapper.dataset.supportCardId=choice.supportCardId??'';button.dataset.choiceId=choice.id;button.setAttribute('role','radio');button.setAttribute('aria-label',choice.name);button.setAttribute('aria-checked','false');button.append(art);wrapper.append(button);
         if(restricted(choice)){wrapper.dataset.conversionRestricted='true';const badge=el('span',t('限制'),'contest-conversion-restricted');badge.title=t('非当前转换版本，在实际比赛中视为空技能卡槽位。');wrapper.append(badge);}
+        const issue=isCard&&contestCardIssue(referenceFor(choice));
+        if(issue){
+          const text=contestCardIssueText(issue),badge=el('span',t('暂不可用'),'contest-conversion-restricted');
+          badge.title=text;button.setAttribute('aria-label',text);wrapper.append(badge);
+        }
         supportHint(button,()=>isCard?cardPopover(choice):itemRewardDetails(itemRewardInfo(choice.id)),{container:wrapper});wrapper.querySelector('.support-reward-popover').classList.add('contest-customization-popover');
         const togglePopover=button.onclick;button.onclick=()=>{togglePopover();choose(choice);};button.onkeydown=navigate;views.set(choice.id,{button,art});updateVisual(choice);options.append(wrapper);
       }
@@ -165,7 +174,7 @@ export function openContestLoadoutEditor({profile,catalog,memory,memoryIndex,slo
   apply.onclick=()=>{
     if(!selected)return;
     const reference=isCard?referenceFor(selected):null;
-    if(isCard&&!availableChoice(selected))return;
+    if(isCard&&(!availableChoice(selected)||contestCardIssue(reference)))return;
     if(isCard&&(reference.upgradeCount>1||!contestCustomizationValid(cardCustomizations(reference),reference.customizes)&&JSON.stringify(reference)!==JSON.stringify(current))){error.textContent=t('请检查附魔选项与累计次数。');error.hidden=false;return;}
     closeRewardPopover();onApply(isCard?{...reference,customizes:reference.customizes.map(value=>({...value}))}:selected.id);dialog.close();
   };

@@ -1,4 +1,5 @@
 import {createContestWorkerClient} from './contest-worker-client.mjs';
+import {contestCardIssue,rejectContestCardIssue} from '../domain/contest-card-availability.mjs';
 import {optimizationConfigurationKey,optimizationFinalDiagnostics} from '../domain/contest-optimization-diagnostics.mjs';
 import {compareOptimizationRows,optimizationCompetition,optimizationStructureKey,diverseOptimizationRows,optimizationRefinements} from '../domain/contest-optimization-selection.mjs';
 import {simulationWorkerCount} from './contest-compute-preferences.mjs';
@@ -26,6 +27,8 @@ export function startContestOptimization({input,stage,supportCards,manual={},con
   const assertActive=()=>{if(cancelled)throw new DOMException('Optimization cancelled','AbortError');};
   const progress=(value,force=false)=>{const now=performance.now();if(force||now-lastProgress>=80){lastProgress=now;onProgress({...value,totalRuns,evaluated});}};
   const promise=(async()=>{
+    const fixed=new Set(input.fixedProbes);
+    for(const probe of input.probes)if(fixed.has(probe.key))rejectContestCardIssue(contestCardIssue(probe.entry.reference),'optimization_unsupported_fixed');
     const checked=validateOptimizationBudget(budget);budget=checked.budget;
     for(let index=0;index<Math.min(simulationWorkerCount(multiCore),budget.population);index++)workers.push(workerClient());
     progress({phase:'validate',completed:0,total:input.probes.length},true);

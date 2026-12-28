@@ -22,9 +22,43 @@ async function fingerprint(value){
   try{return await pending;}catch(error){if(fingerprintCache.get(key)===pending)fingerprintCache.delete(key);throw error;}
 }
 
+// 与生成器的单条白名单一致。构建器核对上游原始行指纹，运行时另核对真实注册对象的费用动作。
+const staminaQuarantine=Object.freeze({
+  id:'p_card-02-sup-3_182',upgradeCount:0,engineId:801,sourceCost:2,engineCost:4,reason:'stamina_mismatch',
+  fingerprint:'dcfd5892edaba95cdea2ed4a451cd832c350c7e1283806bc03afebe021908517',
+  engineFingerprint:'a47dd91803da858d8202511a8a214382189691fd1af34fe3f8d94f2d9bb035e7',
+});
+async function verifiedStaminaTarget(entry,cost){
+  const material=staminaQuarantine;
+  const {record,reference,customizations}=entry;
+  if(!record
+    ||reference.id!==material.id||reference.upgradeCount!==material.upgradeCount
+    ||!Array.isArray(reference.customizes)||reference.customizes.length
+    ||!Array.isArray(customizations)||customizations.length
+    ||await fingerprint(record)!==material.fingerprint)return false;
+  const target=SkillCards.getById(material.engineId);
+  // 另核对解析后的执行字段，不把引擎新增的展示字段当作执行变化。
+  const {actions,conditions,effects,limit}=target??{};
+  return target?.id===material.engineId&&target.name===record.name&&target.upgraded===false
+    &&target.availableCustomizations?.length===0&&record.definition.stamina===material.sourceCost
+    &&stableJSON(target.cost)===stableJSON([{actions:[{type:'assignment',lhs:'cost',op:'-=',rhs:{type:'number',value:cost}}]}])
+    &&await fingerprint({actions,conditions,effects,limit})==='3d7fd795d9fe379935eaa8cafd45433b2b08dc5e23a60049877816ccf641666d';
+}
+
 async function resolveContestCard(entry,problems){
   const ref=entry.reference,key=JSON.stringify([ref.id,ref.upgradeCount]),mapped=contestEngineMap.cards[key],name=entry.record?.name??ref.id;
+  const quarantine=contestEngineMap.quarantinedCards?.[key];
+  if(!mapped&&quarantine){
+    const confirmed=stableJSON(quarantine)===stableJSON(staminaQuarantine)&&await verifiedStaminaTarget(entry,staminaQuarantine.engineCost);
+    problems.push({kind:'card',name,reason:confirmed?'stamina_mismatch':'definition_mismatch'});
+    return null;
+  }
   if(!mapped||!entry.record||await fingerprint(entry.record)!==mapped[1]){problems.push({kind:'card',name,reason:!mapped?'mapping_missing':'definition_mismatch'});return null;}
+  if(ref.id===staminaQuarantine.id&&ref.upgradeCount===staminaQuarantine.upgradeCount
+    &&entry.record.definition?.stamina===staminaQuarantine.sourceCost
+    &&(mapped[0]!==staminaQuarantine.engineId||!await verifiedStaminaTarget(entry,staminaQuarantine.sourceCost))){
+    problems.push({kind:'card',name,reason:'definition_mismatch'});return null;
+  }
   const customizations={},supported=SkillCards.getById(mapped[0]);
   for(const [index,value] of (ref.customizes??[]).entries()){
     const custom=contestEngineMap.customizations[JSON.stringify([value.id,value.customizeCount])],material=entry.customizations[index];

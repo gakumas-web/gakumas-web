@@ -47,7 +47,7 @@ def build_pages(source, output, image_cache=None, key_only=False, preview_accoun
         content=root/'content';content.mkdir()
         for name,data in {**files,'manifest.json':raw}.items():(content/name).write_bytes(data)
         locks=root/'locks';prepare(content,locks)
-        count=build(Path(output),locks/'asset-lock.json',locks/'content-lock.json',mirror_images=True,image_cache=image_cache,cache_report=cache_report,preview_account=preview_account)
+        count=build(Path(output),locks/'asset-lock.json',locks/'content-lock.json',mirror_images=True,image_cache=image_cache,cache_report=cache_report,preview_account=preview_account,paired_effects=True)
     if source.get('format')=='gakumas-content-publication':
         (Path(output)/'content/publication.json').write_text(json.dumps(source,ensure_ascii=False,indent=2)+'\n')
     engine_source=json.loads((ROOT/'tools/contest-engine-source.json').read_text())

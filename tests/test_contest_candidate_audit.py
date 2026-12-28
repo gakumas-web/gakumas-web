@@ -47,7 +47,8 @@ def audit_result(ids, *, failures=None, unsupported=0):
     checks = [{'id': id, 'supported': id not in failures,
                **({'reason': failures[id]} if id in failures else {})} for id in ids]
     return {'format': 1, 'candidatePoolChecked': True, 'pendingStages': [], 'stageChecks': checks,
-            'summary': {'total': 3, 'supported': 3 - unsupported, 'unsupported': unsupported,
+            'quarantinedCards': [], 'unsupported': [{} for _ in range(unsupported)],
+            'summary': {'total': 3, 'supported': 3 - unsupported, 'unsupported': unsupported, 'quarantined': 0,
                         'newUnsupported': unsupported, 'resolved': 0, 'stageFailures': len(failures)},
             'newUnsupported': [{} for _ in range(unsupported)]}
 
@@ -166,7 +167,7 @@ class StageScopeTest(unittest.TestCase):
             with self.assertRaisesRegex(audit.AuditError, 'ready_stage_regressed'):
                 audit.check_audit_result(waiting, expected, missing, 0, baseline_ready_ids=[expected[1]])
             waiting['summary']['newUnsupported'] = 1; waiting['summary']['unsupported'] = 1
-            waiting['summary']['supported'] = 2; waiting['newUnsupported'] = [{}]
+            waiting['summary']['supported'] = 2; waiting['newUnsupported'] = [{}]; waiting['unsupported'] = [{}]
             with self.assertRaisesRegex(audit.AuditError, 'new_unsupported_candidates'):
                 audit.check_audit_result(waiting, expected, missing, 0)
             for malformed in (
@@ -279,6 +280,47 @@ class AuditorIdentityTest(unittest.TestCase):
 
 
 class ProductionStageRangeTest(unittest.TestCase):
+    def test_final_site_requires_paired_effects_without_program_override(self):
+        with TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            program = audit.copy_program(ROOT, base, audit._program_inputs(ROOT))
+            program.rename(base / 'site')
+            parts = base / 'parts'
+            content(parts)
+            files = {name + '.json': (parts / (name + '.json')).read_bytes() for name in audit.SCOPES}
+            site = audit._site({'files': files, 'manifest': {'files': {
+                name: {'sha256': audit.sha(raw)} for name, raw in files.items()}}}, base)
+            digest = audit.sha(files['effects.json'])
+            features = site / 'application/features.mjs'
+            mapping = site / 'domain/contest-engine-map.mjs'
+            data = json.loads(mapping.read_text().split('export const contestEngineMap=')[1].strip().rstrip(';'))
+            command = ['node', str(ROOT / 'tools/audit_contest_engine.mjs'), '--site', str(site),
+                       '--report', str(base / 'report.json')]
+            final = command + ['--require-paired-effects']
+            # 草稿可先安装新资料，再用候选引擎重建；最终审计不得替换实际站点程序。
+            features.write_text('export const features={previewAccount:false};\n')
+            draft = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(draft.returncode, 0, draft.stderr)
+            other = '0' * 64
+            for marker, declared in [(None, digest), ('', digest), ([digest], digest), (other, digest),
+                                     (digest, other), (other, other), (digest, digest)]:
+                with self.subTest(marker=marker, declared=declared):
+                    config = {} if marker is None else {'contestEffectsSha256': marker}
+                    features.write_text('export const features=' + json.dumps(config) + ';\n')
+                    data['source']['effectsSha256'] = declared
+                    mapping.write_text('export const contestEngineMap=' + json.dumps(data) + ';\n')
+                    result = subprocess.run(final, capture_output=True, text=True)
+                    if marker == declared == digest:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn('contestEffectsSha256', result.stderr)
+            override = subprocess.run(final + ['--program', str(site)], capture_output=True, text=True)
+            self.assertNotEqual(override.returncode, 0)
+            self.assertIn('不能使用 --program', override.stderr)
+            features.unlink()
+            self.assertNotEqual(subprocess.run(final, capture_output=True).returncode, 0)
+
     def test_actual_auditor_checks_only_explicit_existing_ids_and_rejects_missing(self):
         fixture = json.loads((ROOT / 'tests/fixtures/public-data/contest-engine.json').read_bytes())
         presets = [row['stage']['preset'] for row in fixture['requests']]

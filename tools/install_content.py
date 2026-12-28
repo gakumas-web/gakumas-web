@@ -122,6 +122,9 @@ def install(output, lock_path=None, bundle_path=None, asset_lock=None):
         temporary = Path(temp)
         raw, manifest, files = read_bundle(bundle_path) if bundle_path else read_release(lock_path, temporary)
         require_web_version(manifest['min_web_version'], release.get('version'))
+        features=release.get('features',{})
+        if 'contest_effects_sha256' in features and features['contest_effects_sha256']!=manifest['files']['effects.json']['sha256']:
+            raise ValueError('效果分包与模拟映射不配套，请使用对应的完整站点')
         index=json.loads(files['assets-index.json'])
         if mode not in ('none','managed'):raise ValueError('旧图片模式已退役，需要重新构建程序')
         if mode=='managed':

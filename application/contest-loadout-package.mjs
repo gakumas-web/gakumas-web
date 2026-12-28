@@ -6,6 +6,7 @@ import {contestCustomizationLimits} from '../domain/contest-customization-rules.
 import {contestExtraItemLimit} from '../domain/contest-item-rules.mjs';
 import {selectionGrades} from '../domain/selection-memories.mjs';
 import {createSavedLoadout} from './contest-saved-loadouts.mjs';
+import {contestLoadoutIssue} from '../domain/contest-card-availability.mjs';
 
 export const LOADOUT_PACKAGE_FORMAT='gakumas-contest-loadouts',LOADOUT_PACKAGE_VERSION=1;
 export const LOADOUT_PACKAGE_FILE_LIMIT=2*1024*1024,LOADOUT_PACKAGE_ENTRY_LIMIT=100;
@@ -90,6 +91,8 @@ export function inspectLoadoutPackage(input,context={}){
     }
     const currentStage=contestCatalog().choices.find(stage=>stage.id===value.stage.id||stage.kind===value.stage.kind&&value.stage.preset?.id!==undefined&&stage.preset?.id===value.stage.preset.id);
     if(!currentStage||currentStage.kind!==value.stage.kind||currentStage.planType!==value.stage.planType)reasons.add('stage');
+    const issue=contestLoadoutIssue(value.loadout.memories,currentStage);
+    if(issue)reasons.add(issue.reason);
     for(const [index,memory] of value.loadout.memories.entries()){
       const held=inspectIdentity(memory);
       if(!currentStage||!contestPlanMatches(currentStage,memory.planType)||memory.characterId!==value.loadout.memories[0].characterId||memory.planType!==value.loadout.memories[0].planType)reasons.add('stage');
@@ -117,7 +120,7 @@ export function inspectLoadoutPackage(input,context={}){
       const limit=contestExtraItemLimit(memory.grade);if(limit===null||extras>limit)reasons.add('rules');
     }
     if(currentStage?.manualMultipliers&&!['vocal','dance','visual'].every(key=>value.loadout.manual[key]!==undefined))reasons.add('rules');
-    return {entry:value,status:reasons.size?'check':'loadable',reasons:[...reasons]};
+    return {entry:value,status:reasons.size?'check':'loadable',reasons:[...reasons],...(issue?{issue}:{})};
   });
 }
 export function materializeLoadoutImport(preview){return preview.map(value=>createSavedLoadout(value.entry,value.entry.name));}

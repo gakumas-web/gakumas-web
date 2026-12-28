@@ -4,8 +4,9 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {parseArgs} from 'node:util';
-const {values:args}=parseArgs({options:{site:{type:'string'},program:{type:'string'},report:{type:'string'},baseline:{type:'string'},'stage-ids':{type:'string'},'baseline-ready-ids':{type:'string'},'baseline-program':{type:'string'},'baseline-snapshot':{type:'string'},'write-baseline':{type:'string'},strict:{type:'boolean',default:false}}});
+const {values:args}=parseArgs({options:{site:{type:'string'},program:{type:'string'},report:{type:'string'},baseline:{type:'string'},'stage-ids':{type:'string'},'baseline-ready-ids':{type:'string'},'baseline-program':{type:'string'},'baseline-snapshot':{type:'string'},'write-baseline':{type:'string'},'require-paired-effects':{type:'boolean'},strict:{type:'boolean',default:false}}});
 if(!args.site||!args.report)throw new Error('需要 --site 公开站点目录和 --report 报告路径');
+if(args['require-paired-effects']&&args.program!==undefined)throw new Error('最终站点配套审计不能使用 --program 替换站点程序');
 const site=path.resolve(args.site),program=path.resolve(args.program??site),hash=data=>createHash('sha256').update(data).digest('hex');
 const read=async file=>JSON.parse(await fs.readFile(file,'utf8'));
 const local=(base,name)=>{if(/^[a-z]+:/i.test(name))throw new Error('审计仅接受已安装的本地公开资料');const result=path.resolve(base,name);if(!result.startsWith(site+path.sep))throw new Error('资料路径越出站点');return result;};
@@ -18,8 +19,35 @@ for(const name of ['catalog','effects','abilities','progression']){
 }
 const module=relative=>import(pathToFileURL(path.join(program,relative)));
 const catalog=await module('domain/catalog.mjs'),{contestCompatibilityOptions}=await module('application/contest-compatibility-input.mjs'),{validateContestOptimizationOptions,stableJSON,previewContestMultipliers,suggestContestParameters}=await module('domain/contest-engine-runner.mjs'),{contestEngineMap}=await module('domain/contest-engine-map.mjs'),{createContestSimulationRequest}=await module('domain/contest-engine-request.mjs');
+if(args['require-paired-effects']){
+  const {features}=await module('application/features.mjs');
+  const paired=features?.contestEffectsSha256;
+  if(typeof paired!=='string'||!/^[a-f0-9]{64}$/.test(paired)
+      ||paired!==packages.effects.sha256||paired!==contestEngineMap.source?.effectsSha256){
+    throw new Error('站点 contestEffectsSha256 缺失、无效或与 effects.json、模拟映射不配套');
+  }
+}
 catalog.installMaster(input);const pool=catalog.contestCustomizationCatalog(),options=contestCompatibilityOptions({...pool,items:pool.items.filter(item=>item.metadata.use==='battle')}),byKey=new Map(options.map(option=>[option.key,option]));
-const result=await validateContestOptimizationOptions(options),candidatePoolChecked=true,unsupported=result.unsupported.map(row=>{const option=byKey.get(row.key);return {...row,fingerprint:hash(stableJSON(option.entry)),id:option.entry.reference?.id??option.entry.id,upgradeCount:option.entry.reference?.upgradeCount??null};}).sort((a,b)=>a.key.localeCompare(b.key));
+const result=await validateContestOptimizationOptions(options),candidatePoolChecked=true;
+const quarantinedCards=[],failed=[],quarantine=contestEngineMap.quarantinedCards??{};
+if(byKey.size!==options.length||new Set([...result.supported,...result.unsupported.map(row=>row.key)]).size!==options.length
+    ||result.supported.length+result.unsupported.length!==options.length)throw new Error('模拟候选池覆盖异常');
+for(const row of result.unsupported){
+  const option=byKey.get(row.key),ref=option.entry.reference;
+  const key=ref&&JSON.stringify([ref.id,ref.upgradeCount]),material=quarantine[key];
+  if(material){
+    // 只接受正式引擎核过的无附魔单卡。额外错误、重叠映射或缺少原始身份都不能隔离。
+    const originals=input.tables.ProduceCard.filter(record=>record.id===ref.id&&record.upgradeCount===ref.upgradeCount);
+    if(option.kind!=='card'||ref.customizes.length||option.entry.customizations.length
+        ||row.details.length!==1||row.details[0].kind!=='card'||row.details[0].reason!=='stamina_mismatch'
+        ||originals.length!==1||hash(stableJSON(originals[0]))!==material.fingerprint
+        ||Object.values(contestEngineMap.cards).some(([id])=>id===material.engineId))throw new Error('隔离技能卡未通过唯一身份和费用核验');
+    quarantinedCards.push(material);
+  }else failed.push(row);
+}
+if(quarantinedCards.length>1||quarantinedCards.length!==Object.keys(quarantine).length
+    ||quarantinedCards.some(row=>quarantine[JSON.stringify([row.id,row.upgradeCount])]!==row))throw new Error('隔离技能卡与候选池不一致');
+const unsupported=failed.map(row=>{const option=byKey.get(row.key);return {...row,fingerprint:hash(stableJSON(option.entry)),id:option.entry.reference?.id??option.entry.id,upgradeCount:option.entry.reference?.upgradeCount??null};}).sort((a,b)=>a.key.localeCompare(b.key));
 // 只记录实际校验通过的候选来源；附魔等级共用原卡身份，隐藏或排除项不能凭总数视为已审计。
 const publicRecords=new Map(['ProduceCard','ProduceItem'].flatMap(table=>input.tables[table].map(record=>[stableJSON({table,id:record.id,...(table==='ProduceCard'?{upgradeCount:record.upgradeCount}:{})}),record])));
 const auditedRecords=[...new Map(result.supported.map(key=>{const option=byKey.get(key),identity=option.kind==='item'?{table:'ProduceItem',id:option.entry.id}:{table:'ProduceCard',id:option.entry.reference.id,upgradeCount:option.entry.reference.upgradeCount},record=publicRecords.get(stableJSON(identity));if(!record)throw new Error('已审计候选缺少原始公开记录');return [stableJSON(identity),{...identity,fingerprint:hash(stableJSON(record))}];})).values()].sort((a,b)=>stableJSON(a).localeCompare(stableJSON(b)));
@@ -76,7 +104,10 @@ for(const stage of selectedStages){
   }catch(error){stageChecks.push({id:stage.id,supported:false,reason:error.code??error.message});}
 }
 const report={format:1,state:stageChecks.some(row=>!row.supported)||added.length?'blocked':pendingStages.length?'partial':'passed',candidatePoolChecked,auditedRecords,baseline_snapshot_sha256,deployedBaseline,expectedStageIds:selectedStages.map(stage=>stage.id),pendingStages,baselineReadyStageIds,engine:contestEngineMap.source,engineSha256:hash(await fs.readFile(path.join(program,'domain/upstream-contest-engine.mjs'))),mappingSha256:hash(await fs.readFile(path.join(program,'domain/contest-engine-map.mjs'))),contentVersion:manifest.version,packages,summary:{total:options.length,supported:result.supported.length,unsupported:unsupported.length,newUnsupported:added.length,resolved:resolved.length,stageFailures:stageChecks.filter(row=>!row.supported).length},stageChecks,unsupported,newUnsupported:added,resolved};
+report.quarantinedCards=quarantinedCards;
+report.summary.quarantined=quarantinedCards.length;
+if(args.strict&&(unsupported.length||quarantinedCards.length))report.state='blocked';
 await fs.mkdir(path.dirname(path.resolve(args.report)),{recursive:true});await fs.writeFile(args.report,JSON.stringify(report,null,2)+'\n');
 if(args['write-baseline'])await fs.writeFile(args['write-baseline'],JSON.stringify({format:1,description:'已记录的当前不支持范围；新增或定义变化的不支持项必须复核，发布流程不得自动覆盖。',unsupported},null,2)+'\n');
 console.log(JSON.stringify(report.summary));
-if(args.strict&&unsupported.length||baseline&&added.length||report.summary.stageFailures)process.exitCode=1;
+if(args.strict&&(unsupported.length||quarantinedCards.length)||baseline&&added.length||report.summary.stageFailures)process.exitCode=1;

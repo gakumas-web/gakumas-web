@@ -38,6 +38,19 @@ def fixture(root,version,asset_index=None,*,changed=None,characters=None):
 
 
 class ContentInstallTest(unittest.TestCase):
+    def test_paired_program_rejects_unrelated_effects_before_channel_switch(self):
+        with TemporaryDirectory(dir=ROOT/'local') as temp:
+            root=Path(temp);site=root/'dist';build(site,paired_effects=True)
+            release=json.loads((site/'release.json').read_text())
+            mapping=json.loads((site/'domain/contest-engine-map.mjs').read_text().split('export const contestEngineMap=')[1].strip().rstrip(';'))
+            expected=mapping['source']['effectsSha256']
+            self.assertEqual(release['features']['contest_effects_sha256'],expected)
+            self.assertIn(expected,(site/'application/features.mjs').read_text())
+            lock,bundle=fixture(root,'wrong')
+            for args in ({'lock_path':lock},{'bundle_path':bundle}):
+                with self.assertRaisesRegex(ValueError,'不配套'):install(site,**args)
+            self.assertFalse((site/'content/channel.json').exists())
+
     def setUp(self):
         (ROOT/'local').mkdir(exist_ok=True)
 

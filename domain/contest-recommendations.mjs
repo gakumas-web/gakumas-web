@@ -1,12 +1,18 @@
 import {contestPlanMatches} from './contest-simulation.mjs';
+import {contestLoadoutIssue} from './contest-card-availability.mjs';
 
 export const RECOMMENDATION_LIMIT=10;
 export const RECOMMENDATION_FINAL_RUNS=2000;
 export const RECOMMENDATION_STABILITY_WEIGHT=.25;
 
 // 主副作用不同，按两层搜索枚举有序组合；同一条回忆不能同时占两个槽位。
-export function recommendationMemories(memories,stage,characterId){
-  return memories.filter(memory=>(!characterId||memory.characterId===characterId)&&contestPlanMatches(stage,memory.planType)&&memory.examBattleProduceCards?.length);
+export function recommendationMemories(memories,stage,characterId,onExcluded){
+  return memories.filter(memory=>{
+    if(characterId&&memory.characterId!==characterId||!contestPlanMatches(stage,memory.planType)||!memory.examBattleProduceCards?.length)return false;
+    const issue=contestLoadoutIssue([memory],stage);
+    if(issue)onExcluded?.(issue,memory);
+    return !issue;
+  });
 }
 export function recommendationPairCount(memories){
   return memories.reduce((count,main)=>count+memories.filter(sub=>sub!==main&&sub.characterId===main.characterId&&(!main.key||sub.key!==main.key)).length,0);

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unicodedata
 from contest_status_effects import effect_change,EVIDENCE_PATH,EVIDENCE
-from contest_engine_tables import parse_csv,read_table
+from contest_engine_tables import STAMINA_QUARANTINE,parse_csv,read_table
 
 ROOT=Path(__file__).resolve().parents[1]
 COMMIT=json.loads((ROOT/'tools/contest-engine-source.json').read_text())['commit']
@@ -54,7 +54,10 @@ def reviewed_target(reviewed,kind,key,source,targets,*,matched=None,match_method
     source_hash=digest(source);target_hash=digest(target) if target is not None else None
     named_ids=reviewed_name_ids(kind,source,targets) if target is not None else []
     # 同名目标的明确费用冲突不能借人工身份回退或指纹推进重新放行。
-    cost_conflict=kind=='cards' and bool(named_ids) and stamina_mismatch(source,target)
+    cost_conflict=kind=='cards' and (
+        bool(named_ids) and stamina_mismatch(source,target)
+        or requires_stamina_proof(source) and (matched is None or matched!=target
+            or target!=pinned_stamina_target(source,targets,STAMINA_QUARANTINE['sourceCost'])))
     identity_conflict=cost_conflict or len(named_ids)>1 or bool(named_ids and named_ids[0]!=entry['engineId']) or match_method in ('ambiguous_name','ambiguous_normalized_name') or matched is not None and matched['id']!=entry['engineId']
     if target is None or source_hash!=entry['sourceSha256'] or target_hash!=entry['engineSha256'] or identity_conflict:
         issue={'mappingKind':kind,'key':key,'engineId':entry['engineId'],
@@ -287,6 +290,35 @@ def stamina_mismatch(row,target):
     cost=re.fullmatch(r'\s*cost\s*-=\s*([0-9]+)\s*;?\s*',str(target.get('cost')))
     return cost is not None and int(cost[1])!=stamina
 
+def requires_stamina_proof(row):
+    fixed=STAMINA_QUARANTINE
+    return (row.get('id')==fixed['id'] and row.get('upgradeCount')==fixed['upgradeCount']
+            and row['definition'].get('stamina')==fixed['sourceCost'])
+
+def pinned_stamina_target(row,skills,cost):
+    # 费用以外的任何变更均需另行核对，不能用复杂效果的“未知”作为修复证据。
+    fixed=STAMINA_QUARANTINE
+    if not requires_stamina_proof(row) or digest(row)!=fixed['fingerprint'] or row['definition']['produceCardCustomizeIds']:
+        return None
+    targets=[s for s in skills if s['id']==fixed['engineId']]
+    if len(targets)!=1:return None
+    target=targets[0]
+    named=[s for s in skills if s['upgraded']==target['upgraded'] and s['plan']==target['plan']
+           and matching_name(s['name'],False)==matching_name(row['name'],False)]
+    if (target.get('cost')!=f'cost-={cost}'
+            or digest({**target,'cost':f"cost-={fixed['engineCost']}"})!=fixed['engineFingerprint']
+            or target['name']!=row['name']
+            or named!=[target] or not card_structure_matches(row,target)
+            or target['availableCustomizations']):
+        return None
+    return target
+
+def quarantine_card(row,skills,method):
+    if method!='effect_mismatch':return None
+    target=pinned_stamina_target(row,skills,STAMINA_QUARANTINE['engineCost'])
+    if target and stamina_mismatch(row,target):return dict(STAMINA_QUARANTINE)
+    return None
+
 def card_effects_match(row,target,effects,triggers=None,extended=False):
     if stamina_mismatch(row,target):return False
     actions=direct_card_actions(row,effects,triggers,extended);definition=row['definition']
@@ -317,6 +349,9 @@ def card_customizations_match(row,target,custom_rows,grows,effects,customs,trigg
 
 def match_skill_card(row,skills,skill_lookup,effects,custom_rows,grows,customs,triggers=None):
     key=(normalized(row['name']),bool(row['upgradeCount']),PLANS.get(row['definition'].get('planType')))
+    if requires_stamina_proof(row):
+        corrected=pinned_stamina_target(row,skills,STAMINA_QUARANTINE['sourceCost'])
+        if corrected is None or skill_lookup.get(key)!=corrected:return None,'effect_mismatch'
     if key in skill_lookup:
         target=skill_lookup[key]
         if target is None:return None,'ambiguous_name'
@@ -362,7 +397,7 @@ def build(source,effects_file,esbuild=None,*,mapping_only=False):
     skill_lookup=lookup(skills);item_lookup=lookup(items,item_name);cards_map={};items_map={};custom_map={};source_sets={};target_sets={};unmapped={'cards':[],'items':[],'customizations':[]}
     triggers={row['id']:row for row in semantics.get('ProduceExamTrigger',[])};grows={row['id']:row for row in semantics['ProduceCardGrowEffect']};effects={row['id']:row for row in tables['ProduceExamEffect']};custom_rows={}
     for row in semantics['ProduceCardCustomize']:custom_rows.setdefault(row['id'],[]).append(row)
-    reviewed_matches=[];reviewed_resolutions=[]
+    reviewed_matches=[];reviewed_resolutions=[];quarantined_cards={}
     card_matching={'effects':[],'rejected':[],'nameVerified':0,'nameOnly':0};custom_price_differences=[]
     for row in tables['ProduceCard']:
         if row['upgradeCount']>1 or row['definition'].get('libraryHidden') or row['rarity']=='ProduceCardRarity_Legend' or row['category']=='ProduceCardCategory_Trouble':continue
@@ -373,6 +408,11 @@ def build(source,effects_file,esbuild=None,*,mapping_only=False):
             if not card_structure_matches(row,fallback):raise ValueError('已核对卡片的结构不一致：'+reviewed_key)
             target,method=fallback,'reviewed_identity';reviewed_matches.append({'kind':'card','key':reviewed_key,'engineId':target['id']})
         if not target:
+            quarantine=quarantine_card(row,skills,method)
+            if quarantine:
+                if reviewed_key in quarantined_cards:raise ValueError('隔离技能卡重复：'+reviewed_key)
+                quarantined_cards[reviewed_key]=quarantine
+                continue
             unmapped['cards'].append([row['id'],row['upgradeCount']])
             card_matching['rejected'].append({'id':row['id'],'upgradeCount':row['upgradeCount'],'reason':method});continue
         if method=='effects':card_matching['effects'].append({'id':row['id'],'upgradeCount':row['upgradeCount'],'name':row['name'],'engineId':target['id'],'engineName':target['name']})
@@ -418,6 +458,9 @@ def build(source,effects_file,esbuild=None,*,mapping_only=False):
             if not custom or str(custom[0]) in str(target['availableCustomizations']).split(','):continue
             levels=sorted(custom_rows[id],key=lambda value:value['customizeCount'])
             if custom_matches(levels,grows,effects,customs_by_id[custom[0]],target,triggers):card_customs[json.dumps([row['id'],row['upgradeCount'],id],separators=(',',':'))]=custom[0]
+    if quarantined_cards and (quarantined_cards.keys() & cards_map.keys()
+            or any(value[0]==STAMINA_QUARANTINE['engineId'] for value in cards_map.values())):
+        raise ValueError('隔离技能卡与正常映射冲突')
     # 只有全部身份与结构检查完成才写候选证据；回归和审计通过后由更新入口整体应用。
     if any(row['resolution']=='reviewed_identity_preserved' for row in reviewed_resolutions):REVIEWED_PATH.write_text(json.dumps(reviewed,ensure_ascii=False,indent=2)+'\n')
     if not mapping_only:
@@ -444,8 +487,11 @@ def build(source,effects_file,esbuild=None,*,mapping_only=False):
     stage_index={'format':1,'source':{'repository':'gakumas-tools/gakumas-tools','commit':COMMIT},'stages':{str(row['id']):{**{key:row[key] for key in ('id','type','plan','season','stage')},'turn':sum(stage_record(row)['turnCounts'].values()),'fingerprint':stages_map[str(row['id'])]} for row in stages}}
     (ROOT/'domain/contest-stage-index.mjs').write_text('// 由 tools/build_contest_engine.py 生成的轻量能力索引；不包含引擎算法。\nexport const contestStageIndex='+json.dumps(stage_index,ensure_ascii=False,separators=(',',':'))+';\n')
     mapping={'source':{'repository':'gakumas-tools/gakumas-tools','commit':COMMIT,'statusEffectEvidenceSha256':hashlib.sha256(EVIDENCE_PATH.read_bytes()).hexdigest(),'reviewedMappingsSha256':hashlib.sha256(REVIEWED_PATH.read_bytes()).hexdigest(),'effectsRevision':master['revision'],'effectsSha256':hashlib.sha256(effects_file.read_bytes()).hexdigest()},'cards':cards_map,'cardCustomizations':card_customs,'items':items_map,'customizations':custom_map,'stages':stages_map}
+    if quarantined_cards:
+        mapping['quarantinedCards']=quarantined_cards
     (ROOT/'domain/contest-engine-map.mjs').write_text('// 由 tools/build_contest_engine.py 生成；只包含公开目录身份与已核对映射。\nexport const contestEngineMap='+json.dumps(mapping,ensure_ascii=False,separators=(',',':'))+';\n')
     report={'source':mapping['source'],'mappedCards':len(cards_map),'mappedItems':len(items_map),'mappedCustomizationLevels':len(custom_map),'unmapped':unmapped,'cardMatching':card_matching,'customPriceDifferences':custom_price_differences,'reviewedMappings':reviewed_matches,'reviewedMappingResolutions':reviewed_resolutions}
+    report['quarantinedCards']=list(quarantined_cards.values())
     return report
 
 def main():

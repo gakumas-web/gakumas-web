@@ -1,3 +1,11 @@
+import {features} from './features.mjs';
+
+// 用页面启动时的构建身份标记请求，不从可能已更新的 Worker 反取期望版本。
+export function postContestWorkerMessage(worker,data){
+  const {contestEffectsSha256}=features;
+  worker.postMessage(contestEffectsSha256===undefined?data:{...data,contestEffectsSha256});
+}
+
 // 每个客户端仅处理一个在途请求，调用方负责串行调度与会话分配。
 export function createContestWorkerClient({cancelMessage='Simulation cancelled',createWorker=()=>new Worker(new URL('./contest-simulation-worker.mjs',import.meta.url),{type:'module'})}={}){
   const worker=createWorker();let pending=null,timer,closed=false;
@@ -19,7 +27,7 @@ export function createContestWorkerClient({cancelMessage='Simulation cancelled',
       return new Promise((resolve,reject)=>{
         pending={resolve,reject,onProgress};
         timer=setTimeout(()=>{settle(Object.assign(new Error('simulation_timeout'),{code:'simulation_timeout'}));terminate();},Math.max(120000,(data.runs??0)*60));
-        try{worker.postMessage(data);}catch(error){settle(error);terminate();}
+        try{postContestWorkerMessage(worker,data);}catch(error){settle(error);terminate();}
       });
     },
     cancel(){settle(new DOMException(cancelMessage,'AbortError'));terminate();},

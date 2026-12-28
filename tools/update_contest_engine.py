@@ -10,7 +10,7 @@ import subprocess
 import sys
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from contest_engine_tables import parse_csv
+from contest_engine_tables import parse_csv,valid_quarantine_report
 from contest_baseline_contract import read_baseline_snapshot
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -168,6 +168,25 @@ def run_validation(command,step,**kwargs):
         raise
 
 
+def verified_quarantine(output):
+    try:
+        built=read(output/'build.json');audit=read(output/'audit.json')
+        if not valid_quarantine_report(audit) or not isinstance(built,dict):
+            raise ValueError('模拟审计隔离记录无效')
+        summary=audit['summary']
+        if (audit.get('candidatePoolChecked') is not True or audit.get('state') not in ('passed','partial')
+                or any(type(summary.get(k)) is not int or summary[k]<0 for k in ('total','supported','unsupported','newUnsupported','stageFailures'))
+                or summary['newUnsupported'] or summary['stageFailures'] or audit.get('newUnsupported')!=[]
+                or not isinstance(audit.get('unsupported'),list) or len(audit['unsupported'])!=summary['unsupported']
+                or summary['total']!=summary['supported']+summary['unsupported']+summary['quarantined']
+                or json.dumps(built.get('quarantinedCards'),sort_keys=True)!=json.dumps(audit['quarantinedCards'],sort_keys=True)):
+            raise ValueError('模拟构建与审计报告不一致')
+        return audit['quarantinedCards']
+    except (ValueError,OSError) as error:
+        error.engine_update_step='audit'
+        raise
+
+
 def verify_plan_baseline(plan,baseline):
     previous=plan.get('previous_lock')
     previous_commit=previous.get('commit') if isinstance(previous,dict) else plan.get('repository_base_commit')
@@ -255,8 +274,10 @@ def _update(site,output,esbuild,plan=None,apply=False,baseline_snapshot=None):
     run_validation(['node','--test','tests/contest-engine.test.mjs','tests/contest-reviewed-mappings.test.mjs'],'regressions',cwd=candidate,env={**os.environ,'GAKUMAS_CONTEST_TEST_EFFECTS':str(effects.resolve())})
     run_validation(['node',str(ROOT/'tools/audit_contest_engine.mjs'),'--site',str(Path(site).resolve()),'--program',str(candidate.resolve()),'--baseline-snapshot',str(baseline_snapshot),'--baseline',str(ROOT/'tools/contest-engine-compatibility-baseline.json'),'--report',str((output/'audit.json').resolve())],'audit')
     if baseline_snapshot.read_bytes()!=baseline_bytes:raise ValueError('已部署模拟基线在验证期间发生变化')
+    quarantine=verified_quarantine(output)
     changed=[name for name in OUTPUTS if (ROOT/name).read_bytes()!=(candidate/name).read_bytes()]
     report={'updated':bool(changed),'applied':False,'files':changed,'plan':plan,'baseline_snapshot_sha256':sha(baseline_bytes),'deployedBaseline':baseline}
+    report['quarantinedCards']=quarantine
     if apply:return apply_outputs(candidate,output,changed,report)
     write(output/'report.json',report)
     return report

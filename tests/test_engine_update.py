@@ -136,6 +136,11 @@ class EngineUpdateTest(unittest.TestCase):
         return effects,after,plan
 
     def update_patches(self,stack,root,effects,after,plan):
+        # 这些用例模拟外部命令，保留生产入口对构建和审计回执的交叉核验。
+        engine.write(root/'output/build.json',{'quarantinedCards':[]})
+        engine.write(root/'output/audit.json',{'state':'passed','candidatePoolChecked':True,
+            'quarantinedCards':[],'unsupported':[],'newUnsupported':[],
+            'summary':{'total':1,'supported':1,'unsupported':0,'quarantined':0,'newUnsupported':0,'stageFailures':0}})
         stack.enter_context(patch.object(engine,'ROOT',root))
         stack.enter_context(patch.object(engine,'site_content',return_value=({'upstream_commit':'4'*40},effects)))
         stack.enter_context(patch.object(engine,'inspect',return_value=plan))

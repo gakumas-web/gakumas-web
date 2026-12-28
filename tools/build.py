@@ -17,7 +17,7 @@ from resource_release import prepare, write_config, public_url
 from install_content import read_release, requirements_for, install_release
 from content_contract import require_web_version, validate_manifest, validate_part, sha256
 
-def build(output, asset_lock=None, content_lock=None, mirror_images=False, image_cache=None, cache_report=None, preview_account=False):
+def build(output, asset_lock=None, content_lock=None, mirror_images=False, image_cache=None, cache_report=None, preview_account=False, *, paired_effects=False):
     if output.is_symlink():
         raise ValueError('输出目录不能是符号链接')
     output = output.resolve()
@@ -52,7 +52,16 @@ def build(output, asset_lock=None, content_lock=None, mirror_images=False, image
         (staging / directory).mkdir()
         for source in (ROOT / directory).glob('*.mjs'):
             shutil.copyfile(source, staging / directory / source.name)
-    (staging/'application/features.mjs').write_text('// 部署时生成的功能开关。\nexport const features='+json.dumps({'previewAccount': bool(preview_account)})+';\n')
+    features={'previewAccount': bool(preview_account)}
+    release_features={'preview_account': bool(preview_account)}
+    if paired_effects:
+        # 第一遍构建仅供生成配套引擎；最终发布审计会核对实际分包、映射和这里的轻量标记。
+        mapping=(staging/'domain/contest-engine-map.mjs').read_text().split('export const contestEngineMap=',1)[1]
+        effects_sha=json.loads(mapping.strip().removesuffix(';'))['source']['effectsSha256']
+        if not isinstance(effects_sha,str) or len(effects_sha)!=64 or any(c not in '0123456789abcdef' for c in effects_sha):
+            raise ValueError('模拟映射缺少有效的效果分包身份')
+        features['contestEffectsSha256']=release_features['contest_effects_sha256']=effects_sha
+    (staging/'application/features.mjs').write_text('// 部署时生成的功能开关。\nexport const features='+json.dumps(features)+';\n')
     if preview_account:
         (staging/'resources').mkdir(exist_ok=True)
         shutil.copyfile(ROOT/'resources/preview-account.json', staging/'resources/preview-account.json')
@@ -123,7 +132,7 @@ def build(output, asset_lock=None, content_lock=None, mirror_images=False, image
             path.with_name(path.name+'.gz').write_bytes(gzip.compress(content, mtime=0))
     (staging / 'release.json').write_text(json.dumps({'project': 'gakumas-web', 'format': 1, 'version': version, **identity,
         'image_policy': {'mode': config['mode'], 'hosts': image_hosts, 'download_origins': config.get('allowedOrigins', [])},
-        'content_channel': channel, 'features': {'preview_account': bool(preview_account)}, 'files': records}, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
+        'content_channel': channel, 'features': release_features, 'files': records}, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
     for path in output.iterdir():
         if path != staging:
             shutil.rmtree(path) if path.is_dir() else path.unlink()

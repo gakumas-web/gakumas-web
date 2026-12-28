@@ -187,7 +187,7 @@ jobs:
           ENABLE_PREVIEW_ACCOUNT: ${{ inputs.preview_account }}
         run: python -B tools/verify_portable_artifacts.py --site dist --expected-commit "$GITHUB_SHA" --expected-preview "$ENABLE_PREVIEW_ACCOUNT"
       - name: 审计模拟引擎完整公开候选池
-        run: node tools/audit_contest_engine.mjs --site dist --baseline tools/contest-engine-compatibility-baseline.json --baseline-snapshot local/contest-baseline/baseline.json --report local/contest-engine-audit.json
+        run: node tools/audit_contest_engine.mjs --site dist --require-paired-effects --baseline tools/contest-engine-compatibility-baseline.json --baseline-snapshot local/contest-baseline/baseline.json --report local/contest-engine-audit.json
       - name: 验收模拟交互、迁移、草稿与任务隔离
         timeout-minutes: 15
         run: |

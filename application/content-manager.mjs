@@ -3,6 +3,7 @@ import {markLoading} from './loading-metrics.mjs';
 import {contentConfig} from '../content-config.mjs';
 import {appURL,installContentResources,validateContentResources} from '../resources.mjs';
 import {WEB_VERSION} from './version.mjs';
+import {features} from './features.mjs';
 import {readContentCache,writeContentCache} from './content-store.mjs';
 import {contentScopes,contentLimits,ContentError,contentHash,validateContentManifest,validateContentChannel} from '../domain/content-contract.mjs';
 
@@ -14,7 +15,11 @@ export async function readBounded(response,limit,onProgress=()=>{}){
   const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}return bytes;
 }
 const decode=bytes=>new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-export function createContentManager({channelURL,bootstrapChannelURL,webVersion=WEB_VERSION,fetcher=(...args)=>fetch(...args),store={read:readContentCache,write:writeContentCache},install=installContentResources,validateResources=validateContentResources}={}){
+export function createContentManager({channelURL,bootstrapChannelURL,webVersion=WEB_VERSION,contestEffectsSha256=features.contestEffectsSha256,fetcher=(...args)=>fetch(...args),store={read:readContentCache,write:writeContentCache},install=installContentResources,validateResources=validateContentResources}={}){
+  // 只约束显式配套的站点，不在首屏加载引擎；其它分包仍可独立更新。
+  function checkPair(manifest){
+    if(contestEffectsSha256!==undefined&&manifest.files['effects.json'].sha256!==contestEffectsSha256)throw new ContentError('content_engine_mismatch');
+  }
   let current,startup,updating,controller,generation=0;
   const parsed=new Map(),listeners=new Set(),processor=createContentProcessor();
   let state={phase:'idle',version:null,availableVersion:null,cached:false,error:null,local:false,bytes:0,totalBytes:0};
@@ -45,6 +50,7 @@ export function createContentManager({channelURL,bootstrapChannelURL,webVersion=
       if(await contentHash(manifestBytes)!==channel.sha256)throw new ContentError('content_hash_mismatch');
       const text=decode(manifestBytes),manifest=validateContentManifest(JSON.parse(text),webVersion);
       if(manifest.version!==channel.version)throw new ContentError('content_version_mismatch');
+      checkPair(manifest);
       const files={};notify({phase:'downloading',totalBytes:Object.values(manifest.files).reduce((sum,row)=>sum+row.bytes,0)});
       // 相同分包重新核验字节后复用；整套通过后才写入缓存并准备切换。
       for(const names of [contentScopes.slice(0,3).map(x=>x+'.json'),[...contentScopes.slice(3).map(x=>x+'.json'),'assets-index.json']]){
@@ -83,7 +89,7 @@ export function createContentManager({channelURL,bootstrapChannelURL,webVersion=
         notify({phase:'checking',error:null});
         let cached;try{cached=await store.read();}catch{}
         if(cached){
-          try{const manifest=await processor.validateBundle(cached,webVersion);if(epoch===generation&&!current)await activate(cached,manifest,true,epoch);}catch{}
+          try{const manifest=await processor.validateBundle(cached,webVersion);checkPair(manifest);if(epoch===generation&&!current)await activate(cached,manifest,true,epoch);}catch{}
         }
         if(current){if(!state.local)void refresh().catch(()=>{});return current;}
         if(bootstrapChannelURL&&bootstrapChannelURL!==channelURL){
@@ -99,6 +105,7 @@ export function createContentManager({channelURL,bootstrapChannelURL,webVersion=
   async function importBundle(bytes){
     if(bytes.byteLength>contentLimits.bundle)throw new ContentError('content_too_large');
     const bundle=JSON.parse(decode(bytes)),manifest=await processor.validateBundle(bundle,webVersion);
+    checkPair(manifest);
     await checkResources(bundle);
     generation++;controller?.abort();bundle.origin='local';
     try{await store.write(bundle);}catch{

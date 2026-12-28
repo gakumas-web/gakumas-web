@@ -1,4 +1,6 @@
 import {simulationWorkerCount} from './contest-compute-preferences.mjs';
+import {postContestWorkerMessage} from './contest-worker-client.mjs';
+import {contestCardIssue,rejectContestCardIssue} from '../domain/contest-card-availability.mjs';
 import {contestSimulationBatches} from '../domain/contest-simulation-batches.mjs';
 
 // 单次与多核使用相同固定分块；取消、失败和超时统一终止整个 Worker 池。
@@ -9,8 +11,9 @@ export function startContestSimulation(request,{runs=500,seed=crypto.getRandomVa
     rejectRun=reject;
     const fail=error=>{if(!settled){finish();reject(error);}};
     try{
+      for(const card of [...(request.cards??[]),...(request.defaultCards??[])])rejectContestCardIssue(contestCardIssue(card.reference));
       const batches=contestSimulationBatches(runs),results=new Array(batches.length);let next=0,completed=0,totalProgress=0;
-      const dispatch=worker=>{const index=next++;worker.task={index,previous:0};worker.postMessage({mode:'simulation-batch',request,...batches[index],seed});};
+      const dispatch=worker=>{const index=next++;worker.task={index,previous:0};postContestWorkerMessage(worker,{mode:'simulation-batch',request,...batches[index],seed});};
       for(let index=0;index<Math.min(simulationWorkerCount(multiCore),batches.length);index++){
         const worker=new Worker(new URL('./contest-simulation-worker.mjs',import.meta.url),{type:'module'});workers.push(worker);
         worker.onmessage=({data})=>{
@@ -23,7 +26,7 @@ export function startContestSimulation(request,{runs=500,seed=crypto.getRandomVa
           else if(completed===batches.length){
             // 最后只由一个 Worker 合并原始统计并重现三局展示记录。
             for(const idle of workers.slice(1))idle.terminate();const collector=workers[0];collector.finishing=true;
-            collector.postMessage({mode:'simulation-finish',request,batches:results,seed});
+            postContestWorkerMessage(collector,{mode:'simulation-finish',request,batches:results,seed});
           }
         };
         worker.onerror=event=>{event.preventDefault();fail(Object.assign(new Error('engine_failed'),{code:'engine_failed'}));};

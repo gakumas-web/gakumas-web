@@ -1,4 +1,5 @@
 import {contestComputeGate} from './contest-compute-gate.mjs';
+import {currentContestCardIssue} from '../domain/contest-card-availability.mjs';
 import {buildContestOptimizationInput} from './contest-optimization-input.mjs';
 import {startContestOptimization} from './contest-optimization-client.mjs';
 
@@ -18,7 +19,7 @@ export function createContestOptimizationController({initialState,onEvent=()=>{}
     captureState:()=>({report,reportSignature,reportContext,contextSignature}),
     setContext(value){
       if(disposed)return false;
-      const next=JSON.stringify([value.stage,value.manual,value.producerLevel,value.conversionRules,value.idolCards.map(card=>[card.idolCardId,card.levelLimitRank,card.potentialRank]),value.supportCards?.map(card=>[card.supportCardId,card.level])]);
+      const next=JSON.stringify([value.stage,value.manual,value.producerLevel,value.conversionRules,value.idolCards.map(card=>[card.idolCardId,card.levelLimitRank,card.potentialRank]),value.supportCards?.map(card=>[card.supportCardId,card.level]),currentContestCardIssue()]);
       if(next===contextSignature)return false;
       if(invalidate())onEvent({type:'invalidated'});
       if(contextSignature!==null||initialState?.contextSignature!==next){report=null;reportSignature='';reportContext=null;}

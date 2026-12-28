@@ -1,4 +1,5 @@
 import {createContestWorkerClient} from './contest-worker-client.mjs';
+import {contestLoadoutIssue} from '../domain/contest-card-availability.mjs';
 import {simulationWorkerCount} from './contest-compute-preferences.mjs';
 import {recommendationPairs,recommendationPairCount,recommendationPhases,recommendationRoughLimit,recommendationStatistics,promoteRecommendations,compareRecommendations,recommendationRefinements,RECOMMENDATION_FINAL_BUDGETS,RECOMMENDATION_LIMIT} from '../domain/contest-recommendations.mjs';
 import {createContestSimulationRequest} from '../domain/contest-engine-request.mjs';
@@ -13,9 +14,12 @@ export function startContestRecommendations({memories,stage,supportCards,manual=
   let cancelled=false;const workers=[];
   const assertActive=()=>{if(cancelled)throw new DOMException('Recommendation cancelled','AbortError');};
   const promise=(async()=>{
-    const pairCount=recommendationPairCount(memories);let combinations=0,rows=[],totalRuns=0;
-    for(const pair of recommendationPairs(memories)){
-      assertActive();combinations++;rows.push(pair);
+    // 直接调用也要排除冲突回忆；结果索引仍指向调用方的原数组。
+    const indices=memories.flatMap((memory,index)=>contestLoadoutIssue([memory],stage)?[]:[index]);
+    const eligible=indices.map(index=>memories[index]),pairCount=recommendationPairCount(eligible);let combinations=0,rows=[],totalRuns=0;
+    for(const pair of recommendationPairs(eligible)){
+      const main=indices[pair.main],sub=indices[pair.sub];
+      assertActive();combinations++;rows.push({id:`${main}:${sub}`,main,sub});
       if(combinations%100===0){onProgress({phase:'prepare',completed:combinations,total:pairCount});await new Promise(resolve=>setTimeout(resolve,0));}
     }
     assertActive();const phases=recommendationPhases(combinations),skipped=[];

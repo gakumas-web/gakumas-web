@@ -31,6 +31,9 @@ jobs:
       - run: pip install -r requirements-test.txt
       - run: python -m playwright install --with-deps chromium
       - run: python -B tests/browser_content_updates.py
+      - run: python -B tests/browser_contest_card_availability.py
+      - run: python -B tests/browser_contest_optimization_fixed_item.py
+      - run: python -B tests/browser_contest_worker_version.py
       - run: python -B tests/browser_image_delivery.py
       - run: python -B tests/browser_review_regressions.py
       - uses: actions/upload-artifact@v4

@@ -5,6 +5,36 @@ from pathlib import Path
 import re
 
 
+# 唯一允许仅发布资料的费用冲突。两侧均锁定完整记录，不按名称、版本或原因泛化。
+STAMINA_QUARANTINE = {
+    'id': 'p_card-02-sup-3_182', 'upgradeCount': 0, 'engineId': 801,
+    'sourceCost': 2, 'engineCost': 4, 'reason': 'stamina_mismatch',
+    'fingerprint': 'dcfd5892edaba95cdea2ed4a451cd832c350c7e1283806bc03afebe021908517',
+    'engineFingerprint': 'a47dd91803da858d8202511a8a214382189691fd1af34fe3f8d94f2d9bb035e7',
+}
+
+
+def valid_quarantine_report(audit):
+    if not isinstance(audit, dict) or not isinstance(audit.get('summary'), dict):
+        return False
+    rows = audit.get('quarantinedCards')
+    count = audit['summary'].get('quarantined')
+    if not isinstance(rows, list) or type(count) is not int or count != len(rows):
+        return False
+    if not rows:
+        return True
+    # Python 中 False == 0，比较完整 JSON 以拒绝类型漂移和额外字段。
+    if json.dumps(rows, sort_keys=True) != json.dumps([STAMINA_QUARANTINE], sort_keys=True):
+        return False
+    for name in ('auditedRecords', 'unsupported', 'newUnsupported'):
+        if not isinstance(audit.get(name), list):
+            return False
+        for row in audit[name]:
+            if not isinstance(row, dict) or (row.get('id') == STAMINA_QUARANTINE['id'] and row.get('upgradeCount') == 0):
+                return False
+    return True
+
+
 class StageColumnError(ValueError):
     """只标识严格舞台解析器已确认的列数错误，其他解析失败不参与去重。"""
 

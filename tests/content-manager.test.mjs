@@ -1,9 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createContentManager} from '../application/content-manager.mjs';
+import {WEB_VERSION} from '../application/version.mjs';
+import {readFile} from 'node:fs/promises';
 import {contentFixture,contentTransport,memoryContentStore} from './fixtures/content.mjs';
 
 const options={channelURL:'https://example.invalid/content/channel.json',install:()=>{}};
+test('配套站点不混用新旧效果分包，错配不写缓存，启动可回到匹配频道',async()=>{
+  const before=await contentFixture('before'),after=await contentFixture('after',{minimum:'0.6.9'});
+  for(const [valid,wrong] of [[before,after],[after,before]]){
+    const calls=[],store=memoryContentStore({...valid.bundle,origin:'local'}),installed=[];
+    const config={...options,contestEffectsSha256:valid.manifest.files['effects.json'].sha256,store,
+      fetcher:contentTransport(wrong,calls),install:()=>installed.push(true)};
+    const manager=createContentManager(config);
+    await manager.initialize();
+    await assert.rejects(manager.refresh(),/content_engine_mismatch/);
+    await assert.rejects(manager.importBundle(new TextEncoder().encode(JSON.stringify(wrong.bundle))),/content_engine_mismatch/);
+    assert.equal(calls.length,2);assert.equal(store.writes,0);
+    assert.equal(manager.status().availableVersion,null);
+    assert.equal((await manager.take('effects')).testVersion,valid.manifest.version);
+    const stale=memoryContentStore({...wrong.bundle,origin:'local'});
+    await assert.rejects(createContentManager({...config,store:stale}).initialize(),/content_engine_mismatch/);
+    assert.equal(stale.writes,0);assert.equal(installed.length,1);
+    const recovered=createContentManager({...config,store:stale,fetcher:contentTransport(valid)});
+    await recovered.initialize();
+    assert.equal(recovered.status().version,valid.manifest.version);
+    assert.equal(stale.writes,1);assert.equal(installed.length,2);
+  }
+});
+test('配套站点允许相同效果分包的独立目录更新',async()=>{
+  const one=await contentFixture('one',{stable:true}),two=await contentFixture('two',{stable:true,characters:{hski:'新名称'}});
+  const store=memoryContentStore({...one.bundle,origin:'local'}),calls=[];
+  const manager=createContentManager({...options,store,fetcher:contentTransport(two,calls),contestEffectsSha256:one.manifest.files['effects.json'].sha256});
+  await manager.initialize();await manager.refresh();
+  assert.equal(manager.status().availableVersion,'two');assert.equal(store.writes,1);
+  assert.deepEqual(calls.map(row=>row.url.split('/').at(-1)),['channel.json','manifest.json','catalog.json']);
+});
 test('整套内容校验后才缓存，多个页面共享同一次版本获取且不携带账号信息',async()=>{
   const fixture=await contentFixture(),calls=[],store=memoryContentStore();
   const manager=createContentManager({...options,fetcher:contentTransport(fixture,calls),store});
@@ -24,6 +56,30 @@ test('最低 Web 版本不满足时停止更新，不下载数据分包',async()
   const manager=createContentManager({...options,fetcher:contentTransport(next,calls),store});
   await manager.initialize();await assert.rejects(manager.refresh(),/content_web_too_old/);
   assert.equal(calls.length,2);assert.equal(store.writes,0);assert.equal(manager.status().version,'v1');
+});
+test('单卡隔离版本边界同时保护频道、本地导入和跨版本缓存，不妨碍新版读取旧资料',async()=>{
+  const pkg=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
+  assert.equal(WEB_VERSION,pkg.version.split('-')[0]);
+  const old=await contentFixture('before',{minimum:'0.6.5'}),next=await contentFixture('after',{minimum:'0.6.9'});
+  const bytes=new TextEncoder().encode(JSON.stringify(next.bundle)),calls=[];
+  const store=memoryContentStore({...old.bundle,origin:'local'});
+  const legacy=createContentManager({...options,webVersion:'0.6.8',fetcher:contentTransport(next,calls),store});
+  await legacy.initialize();
+  await assert.rejects(legacy.refresh(),/content_web_too_old/);
+  await assert.rejects(legacy.importBundle(bytes),/content_web_too_old/);
+  assert.equal(calls.length,2);
+  assert.equal(store.writes,0);
+  assert.equal((await legacy.take('effects')).testVersion,'before');
+  const current=createContentManager({...options,fetcher:contentTransport(next),store});
+  assert.equal((await current.take('effects')).testVersion,'before');
+  await current.importBundle(bytes);
+  assert.equal(current.status().availableVersion,'after');
+  const olderRestart=createContentManager({...options,webVersion:'0.6.8',fetcher:contentTransport(next),store});
+  await assert.rejects(olderRestart.initialize(),/content_web_too_old/);
+  assert.equal(olderRestart.status().version,null);
+  assert.equal(store.writes,1);
+  const restart=createContentManager({...options,fetcher:contentTransport(next),store});
+  assert.equal((await restart.take('effects')).testVersion,'after');
 });
 test('新版本准备好后当前会话仍用旧整套数据，重新载入才切换',async()=>{
   const old=await contentFixture('v1'),next=await contentFixture('v2'),store=memoryContentStore({...old.bundle,origin:'local'});

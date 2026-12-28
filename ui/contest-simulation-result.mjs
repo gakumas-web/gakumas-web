@@ -1,6 +1,7 @@
 import {createChoiceNavigation} from './choice-navigation.mjs';
 import {layerSimulationMetrics} from './contest-simulation-charts.mjs';
 import {contestEngineMap} from '../domain/contest-engine-map.mjs';
+import {contestCardIssueText} from './contest-card-availability.mjs';
 import {readSimulationMultiCore,saveSimulationMultiCore,onSimulationMultiCoreChange} from '../application/contest-compute-preferences.mjs';
 import {el} from './dom.mjs';
 import {createInfoDisclosure} from './info-disclosure.mjs';
@@ -18,7 +19,9 @@ import {simulationRecords} from './contest-simulation-records.mjs';
 import {simulationStatistics} from './contest-simulation-statistics.mjs';
 import {createSimulationHistoryPanel,simulationLoadoutSummary} from './contest-simulation-history.mjs';
 
-export const errorLabels={invalid_loadout:'请先选择有效的主回忆，并检查属性与体力。',missing_support_bonus:'支援卡持有信息未采集，无法计算当前支援奖励。',unsupported_stage:'此舞台尚未接入完整模拟，请选择已收录的竞技场或活动舞台。',unsupported_stage_rules:'当前舞台的抽牌、手牌或体力规则与模拟引擎不一致，暂不能模拟。',missing_manual_multipliers:'请先填写此舞台的 Vo、Da、Vi 比赛倍率。',missing_default_deck:'此舞台的比赛公共卡组尚未收录。',engine_failed:'模拟未能完成，请调整编组后重试。',simulation_timeout:'模拟耗时过长，已停止；请减少模拟次数后重试。',invalid_options:'模拟次数无效。'};
+export const errorLabels={
+  contest_engine_version_mismatch:'资料与模拟程序版本不一致，请刷新页面或使用配套的资料包。',
+  invalid_loadout:'请先选择有效的主回忆，并检查属性与体力。',missing_support_bonus:'支援卡持有信息未采集，无法计算当前支援奖励。',unsupported_stage:'此舞台尚未接入完整模拟，请选择已收录的竞技场或活动舞台。',unsupported_stage_rules:'当前舞台的抽牌、手牌或体力规则与模拟引擎不一致，暂不能模拟。',missing_manual_multipliers:'请先填写此舞台的 Vo、Da、Vi 比赛倍率。',missing_default_deck:'此舞台的比赛公共卡组尚未收录。',engine_failed:'模拟未能完成，请调整编组后重试。',simulation_timeout:'模拟耗时过长，已停止；请减少模拟次数后重试。',invalid_options:'模拟次数无效。'};
 
 export function createContestSimulationPanel({profile,lifecycleId,stage,supportBonus,getInput,onRestore,onOpenConversions,quickStages=[],onQuickStage,onTaskChange=()=>{}}){
   const element=el('section','','contest-simulation-result contest-simulation-inline');element.id='contest-simulation-result';element.setAttribute('aria-labelledby','contest-simulation-result-title');
@@ -97,7 +100,7 @@ export function createContestSimulationPanel({profile,lifecycleId,stage,supportB
   }
   function showError(error){
     const message=el('p',t(error.code==='unsupported_entities'?'以下内容尚未匹配到模拟引擎，未生成分数：':errorLabels[error.code]??errorLabels.engine_failed),'message error');message.setAttribute('role','alert');const target=simulation.entry?failure:output;target.replaceChildren(message);
-    if(error.details?.length){const list=el('ul');const seen=new Set();for(const item of error.details){const label=t(({card:'技能卡',customization:'附魔',item:'P 道具'})[item.kind]??'未分类')+' · '+item.name;if(!seen.has(label)){seen.add(label);list.append(el('li',label));}}target.append(list);}
+    if(error.details?.length){const list=el('ul');const seen=new Set();for(const item of error.details){const label=item.reason==='stamina_mismatch'?contestCardIssueText(item):t(({card:'技能卡',customization:'附魔',item:'P 道具'})[item.kind]??'未分类')+' · '+item.name;if(!seen.has(label)){seen.add(label);list.append(el('li',label));}}target.append(list);}
   }
   const simulation=createContestSimulationController({profile,lifecycleId,onEvent:event=>{
     switch(event.type){

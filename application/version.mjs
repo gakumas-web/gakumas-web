@@ -1,1 +1,1 @@
-export const WEB_VERSION='0.6.8';
+export const WEB_VERSION='0.6.9';

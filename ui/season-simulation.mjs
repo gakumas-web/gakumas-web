@@ -1,5 +1,7 @@
 import {contestStageCapability,verifyContestStageCapability,latestAvailableContestStage} from '../domain/contest-stage-capability.mjs';
 import {contentManager} from '../application/content-manager.mjs';
+import {contestLoadoutIssue} from '../domain/contest-card-availability.mjs';
+import {contestCardIssueText} from './contest-card-availability.mjs';
 import {createContestDraft,revalidateContestDraft} from '../application/contest-drafts.mjs';
 import {simulationDrafts,saveSimulationDraft,deleteSimulationDraft} from '../application/storage.mjs';
 import {createChoiceNavigation} from './choice-navigation.mjs';
@@ -213,6 +215,7 @@ function createStageWorkspace({profile,lifecycleId,memories,idolCards,supportCar
   const bonus=contestSupportBonus(supportCards);
   const methodHint=el('p','','small muted'),loadoutBody=el('div','','season-loadout-body');loadoutBody.append(pickers,team,slots);results.append(el('p',t('选择主回忆和副回忆后即可开始模拟，属性、P 道具与卡组会自动带入。副回忆仅加算 20% 属性（含体力，向下取整），不提供 P 道具。'),'small muted'),contestRulesHelp(contestRatingRules()),count,loadoutBody,methodHint);
   let simulationPanel,ready=false;
+  const cardWarning=el('p','','message error');cardWarning.setAttribute('role','status');loadoutBody.append(cardWarning);
   const loadoutLibrary=createContestLoadoutLibrary({profile,lifecycleId,getCurrent:()=>({stage:currentStage,loadout:captureSimulationLoadout(drafts,manual,selected)}),getPackageContext:()=>({idolCards,supportCards,producerLevel:ownership.producerLevel,contentVersion:contentManager.status().version}),onRestore,onChange:()=>simulationPanel?.refreshHistory()});loadoutBody.prepend(loadoutLibrary.element);
   const recommendations=createContestRecommendations({getContext:()=>({memories,stage:currentStage,supportCards,manual:{...manual},conversionRules:getConversionRules()}),onRestore,onOpenMemory,onSave:entry=>loadoutLibrary.saveEntry(entry),initialState:initialState?.recommendations,onTaskChange:task=>onTaskChange('recommended',task)});
   const ownership={idolCardIds:new Set(idolCards.map(card=>card.idolCardId)),supportCardIds:new Set((supportCards??[]).map(card=>card.supportCardId)),supportsKnown:supportCards!==undefined,producerLevel:accountProducerLevel(producerExp)};
@@ -252,7 +255,9 @@ function createStageWorkspace({profile,lifecycleId,memories,idolCards,supportCar
       row.hidden=!memory;row.append(role);if(memory)row.append(contestMemoryBoard({memory:drafts[index]},cards.filter(card=>card.memoryIndex===index),null,{editing:editing[index],onEditCard:cardIndex=>editSlot(index,cardIndex),onRestoreCard:cardIndex=>restoreSlot(index,cardIndex),originalCards:original.examBattleProduceCards}));return row;
     }));
     loadoutLibrary.update(Boolean(drafts[0]&&drafts[1]));
-    simulationPanel?.update({stage:currentStage,available:Boolean(drafts[0]&&drafts[1]),signature:JSON.stringify([currentStage,captureSimulationLoadout(drafts,manual,selected),getConversionRules()])});
+    const issue=contestLoadoutIssue(drafts,currentStage);
+    cardWarning.hidden=!issue;cardWarning.textContent=issue?contestCardIssueText(issue):'';
+    simulationPanel?.update({stage:currentStage,available:Boolean(drafts[0]&&drafts[1]&&!issue),signature:JSON.stringify([currentStage,captureSimulationLoadout(drafts,manual,selected),getConversionRules(),issue])});
     closeRewardPopover();if(ready)onConfigurationChange();
   }
   function drawRows(){

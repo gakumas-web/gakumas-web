@@ -14,6 +14,7 @@ import {comparisonScore,comparisonRange,scoreQuantile} from './contest-simulatio
 import {loadoutPreview} from './contest-loadout-library.mjs';
 import {closeRewardPopover} from './card-rewards.mjs';
 import {errorLabels} from './contest-simulation-result.mjs';
+import {contestCardIssueText} from './contest-card-availability.mjs';
 
 export function createContestRecommendations({getContext,onRestore,onSave,onOpenMemory,initialState,onTaskChange=()=>{}}){
   const element=el('div','','contest-recommendations');element.id='contest-recommendations';
@@ -27,9 +28,13 @@ export function createContestRecommendations({getContext,onRestore,onSave,onOpen
   }});
   function show(){
     if(disposed)return;
-    const context=getContext(),eligible=recommendationMemories(context.memories,context.stage),characters=new Map();
-    for(const memory of eligible)characters.set(memory.characterId,(characters.get(memory.characterId)??0)+1);
+    const context=getContext(),characters=new Map(),excluded=new Map();
     if(!search.setContext(context)&&view)return;
+    const countHeld=memory=>characters.set(memory.characterId,(characters.get(memory.characterId)??0)+1);
+    const eligible=recommendationMemories(context.memories,context.stage,undefined,(issue,memory)=>{
+      countHeld(memory);excluded.set(memory.characterId,issue);
+    });
+    for(const memory of eligible)countHeld(memory);
     closeRewardPopover();
     const currentView=el('div','','recommendation-content');view=currentView;
     const description=el('p',t('使用当前舞台与持有回忆，所有符合偶像与计划条件的回忆都参与主副组合。'),'recommendation-description small muted');
@@ -61,8 +66,10 @@ export function createContestRecommendations({getContext,onRestore,onSave,onOpen
     currentView.append(description,contestRulesHelp(algorithm),idolGroup,controls,status,progress,summary,list);element.replaceChildren(currentView);
     const format=value=>new Intl.NumberFormat(locale(),{maximumFractionDigits:0}).format(value);
     function sync(){
-      const candidates=recommendationMemories(context.memories,context.stage,idol.value),available=candidates.length;
-      characterTitle.textContent=t('模拟偶像：{0} · 持有 {1} 条回忆 · {2} 个主副组合',[characterInfo(idol.value).name,available,recommendationPairCount(candidates)]);
+      const candidates=eligible.filter(memory=>memory.characterId===idol.value),available=candidates.length;
+      const excludedIssue=excluded.get(idol.value);
+      description.textContent=excludedIssue?t('已排除含以下技能卡的回忆：{0}',[contestCardIssueText(excludedIssue)]):t('使用当前舞台与持有回忆，所有符合偶像与计划条件的回忆都参与主副组合。');
+      characterTitle.textContent=t('模拟偶像：{0} · 持有 {1} 条回忆 · {2} 个主副组合',[characterInfo(idol.value).name,characters.get(idol.value)??0,recommendationPairCount(candidates)]);
       const missing=context.supportCards===undefined?'支援卡持有信息未采集，无法计算当前支援奖励。':context.stage.manualMultipliers&&!['vocal','dance','visual'].every(key=>Number.isFinite(context.manual[key])&&context.manual[key]>=0)?'请先填写此舞台的 Vo、Da、Vi 比赛倍率。':available<2?'至少需要同一偶像的两条符合当前舞台计划的回忆。':null;
       if(!search.running&&missing)status.textContent=t(missing);
       start.disabled=search.running||Boolean(missing);for(const choice of choices){const selected=choice.dataset.characterId===idol.value;choice.disabled=search.running;choice.setAttribute('aria-checked',String(selected));choice.tabIndex=selected?0:-1;}stop.hidden=!search.running;progress.hidden=!search.running;

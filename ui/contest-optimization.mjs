@@ -1,4 +1,6 @@
 import {captureOptimizationDraft} from '../application/contest-drafts.mjs';
+import {contestCardIssueText} from './contest-card-availability.mjs';
+import {errorLabels} from './contest-simulation-result.mjs';
 import {createContestOptimizationController} from '../application/contest-optimization-controller.mjs';
 import {createChoiceNavigation} from './choice-navigation.mjs';
 import {updateSkillCustomizationBadge} from './memory-skill-badges.mjs';
@@ -34,6 +36,7 @@ import {readSimulationMultiCore} from '../application/contest-compute-preference
 import {OPTIMIZATION_BUDGET_LIMITS,inspectOptimizationBudget} from '../domain/contest-optimization-budget.mjs';
 
 const errors={
+  contest_engine_version_mismatch:errorLabels.contest_engine_version_mismatch,
   optimization_unsupported_fixed:'固定技能、附魔或 P 道具未被引擎支持，请调整配置。',
   optimization_invalid_exclusive_customization:'当前专属技能附魔不符合持有解锁或评级限制，请调整配置。',
   optimization_unknown_item_rules:'当前资料缺少 P 道具携带规则，请应用资料更新。',
@@ -90,6 +93,7 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
     const catalog=optimizationChoiceCatalog(context);
     const description=el('p',t('选择偶像、回忆与 P 道具，填写属性后推荐并模拟当前舞台的编组。'),'small muted');
     const candidateHint=el('p',t('候选仅使用当前持有卡与已解锁奖励，非当前转换版本不参与搜索。'),'small muted');
+    if(catalog.excludedIssue)candidateHint.append(' ',t('已从候选中排除：{0}',[contestCardIssueText(catalog.excludedIssue)]));
     const prerequisites=el('section','','optimization-prerequisites'),prerequisiteTitle=el('h3',t('开始搜索前')),prerequisiteNotice=el('div'),prerequisiteList=el('ul'),prerequisiteActions=el('div','','optimization-prerequisite-actions');
     prerequisiteTitle.id='optimization-prerequisite-title';prerequisites.setAttribute('aria-labelledby',prerequisiteTitle.id);prerequisiteNotice.setAttribute('role','status');prerequisiteNotice.setAttribute('aria-live','polite');prerequisiteNotice.append(prerequisiteList);
     const updateAccount=el('button',t('导入或更新账号')),updateResources=el('button',t('打开资料'));
@@ -102,7 +106,7 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
       el('p',t('搜索、局部改进、复筛和最终复评使用独立样本；复筛加测接续已有样本。结果仅代表本次有限搜索与抽样的排名，不保证全局最优或实际战斗表现。')));
     const capacity=contestRatingRules(),help=contestRulesHelp(capacity,explanation);
     const form=el('form','','optimization-form'),fields=el('fieldset','','optimization-fields'),rolesBox=el('div','','optimization-roles'),roleControls=[];
-    const roleNames=['主回忆','副回忆'];let poolResult=null,poolFailure=false;const poolOptions=contestCompatibilityOptions(catalog);
+    const roleNames=['主回忆','副回忆'];let poolResult=null,poolFailure=null;const poolOptions=contestCompatibilityOptions(catalog);
     const supportedReference=reference=>!poolResult||[({...reference,customizes:[]}),...(reference.customizes??[]).map(value=>({...reference,customizes:[value]}))].every(value=>poolResult.supported.has(optimizationCardKey(value)));
     const ranks=[...new Set([...contestCostRanges().map(row=>row.rank),...contestCostAliases()])].filter(rank=>selectionGrades.includes(rank)&&contestCustomizationLimits(rank)).sort((a,b)=>selectionGrades.indexOf(b)-selectionGrades.indexOf(a));
     const label=(text,input)=>{const box=el('label','','optimization-field');box.append(el('span',t(text)),input);return box;};
@@ -191,7 +195,7 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
     const itemGrid=el('div','','optimization-item-selection'),fixedItem=el('div','','optimization-fixed-item'),selectedItems=el('div','','optimization-selected-items'),itemActions=el('div','','optimization-item-actions'),chooseItems=el('button',t('选择 P 道具'),'optimization-items-open optimization-exclusive-change'),itemCount=el('span','','small muted');
     let fixedItemId='',extraItemIds=[...new Set((formState?.items??[]).slice(1).filter(Boolean))];
     itemCount.setAttribute('aria-live','polite');itemsBox.querySelector('h3').append(itemCount);itemActions.append(chooseItems);itemGrid.append(fixedItem,itemActions,selectedItems);itemsBox.append(itemGrid);
-    chooseItems.onclick=()=>openChoices({title:t('选择 P 道具'),kind:'item',grade:Number(roleControls[0].grade.value),choices:availableItems(1),current:extraItemIds,onSelect:ids=>{extraItemIds=ids;drawItemPreview();updateStale();},returnFocus:()=>chooseItems});
+    chooseItems.onclick=()=>openChoices({title:t('选择 P 道具'),kind:'item',grade:Number(roleControls[0].grade.value),choices:eligibleItems('support').filter(choice=>extraItemIds.includes(choice.id)||poolResult?.supported.has(`item:${choice.id}`)),current:extraItemIds,onSelect:ids=>{extraItemIds=ids;drawItemPreview();updateStale();},returnFocus:()=>chooseItems});
     function availableExclusive(index){
       const main=catalog.exclusive.find(choice=>choice.id===roleControls[0].exclusiveId);
       return sortOptimizationExclusives(catalog.exclusive.filter(choice=>choice.metadata.ownerCharacterId===characterId&&(index===0||main&&choice.metadata.plan===main.metadata.plan)).map(choice=>({...choice,versions:choice.versions.filter(version=>supportedReference({id:choice.id,upgradeCount:version.upgradeCount,customizes:[]}))})).filter(choice=>choice.versions.length),context.idolCards);
@@ -207,9 +211,12 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
       if(choice){const remove=el('button',t('移除'),'optimization-exclusive-remove');remove.setAttribute('aria-label',t('移除第 {0} 条回忆',[index+1]));remove.onclick=()=>{control.exclusiveId='';control.exclusiveReference=null;drawExclusive(index);if(index===0){updateSub();updateItems();}updateStale();};slot.append(remove);}
       const range=contestCapacityStatus(null,selectionGrades[Number(control.grade.value)]).range;control.capacity.textContent=range?t('卡组容量 {0}–{1}',[range.min,range.max]):t('评级规则暂未收录');control.slot.replaceChildren(slot);
     }
-    function availableItems(index){
+    // 引擎支持范围只限制新候选。已选道具按持有、归属及评级保留，不支持时由 sync 阻止搜索。
+    function eligibleItems(source){
       const main=catalog.exclusive.find(choice=>choice.id===roleControls[0].exclusiveId);
-      return catalog.items.filter(choice=>(!poolResult||poolResult.supported.has(`item:${choice.id}`))&&main&&['Common',main.metadata.plan].includes(choice.metadata.plan)&&(index===0?choice.metadata.source==='idol'&&(choice.definition.originIdolCardId||choice.definition.originPrimaStellaIdolCardId)===main.idolCardId:choice.metadata.source==='support'));
+      if(!main)return [];
+      return catalog.items.filter(choice=>choice.metadata.source===source&&['Common',main.metadata.plan].includes(choice.metadata.plan)
+        &&(source==='support'||(choice.definition.originIdolCardId||choice.definition.originPrimaStellaIdolCardId)===main.idolCardId));
     }
     function drawItemPreview(){
       closeRewardPopover();fixedItem.replaceChildren();selectedItems.replaceChildren();
@@ -221,8 +228,8 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
     function updateItems(){
       const main=catalog.exclusive.find(choice=>choice.id===roleControls[0].exclusiveId),held=context.idolCards.find(card=>card.idolCardId===main?.idolCardId);
       const fixed=held?progressionInfo('idol',held)?.changes.find(change=>change.beforeItem)?.beforeItem:null;
-      fixedItemId=availableItems(0).some(choice=>choice.id===fixed)?fixed:'';
-      const available=new Set(availableItems(1).map(choice=>choice.id)),limit=contestExtraItemLimit(Number(roleControls[0].grade.value))??0;
+      fixedItemId=eligibleItems('idol').some(choice=>choice.id===fixed)?fixed:'';
+      const available=new Set(eligibleItems('support').map(choice=>choice.id)),limit=contestExtraItemLimit(Number(roleControls[0].grade.value))??0;
       const previousCount=extraItemIds.length;extraItemIds=extraItemIds.filter(id=>available.has(id)).slice(0,limit);if(extraItemIds.length<previousCount){changeNotice.textContent=t('已按当前角色与评级保留 {0} 个额外道具，请确认配置。',[extraItemIds.length]);changeNotice.hidden=false;}drawItemPreview();
     }
     function updateSub(){
@@ -320,7 +327,10 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
         case 'completed':
           for(const [key,value] of Object.entries(event.values)){const output=multipliers[key];output.hidden=!Number.isFinite(value);output.textContent=output.hidden?'':`${Number((value*100).toFixed(1))}%`;}
           break;
-        case 'failed':multiplierStatus.hidden=false;multiplierMessage.textContent=t('倍率暂未计算成功，请重试。');retryMultipliers.hidden=false;break;
+        case 'failed':{
+          const mismatch=event.error.code==='contest_engine_version_mismatch';
+          multiplierStatus.hidden=false;multiplierMessage.textContent=t(mismatch?errors.contest_engine_version_mismatch:'倍率暂未计算成功，请重试。');retryMultipliers.hidden=mismatch;break;
+        }
         case 'idle':totalsBox.setAttribute('aria-busy','false');for(const key of event.keys)multipliers[key].parentElement.setAttribute('aria-busy','false');break;
       }
     }});
@@ -340,12 +350,13 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
         fillUndo=Object.fromEntries(Object.entries(result.params).map(([key,value])=>[key,{before:params[key].value,after:String(value)}]));undoFill.hidden=false;
         for(const [key,value] of Object.entries(result.params)){params[key].value=String(value);params[key].dispatchEvent(new Event('input',{bubbles:true}));}
         fillNotice.textContent=result.limited.length?t('部分目标超过舞台可达上限，已填入可达值：{0}。',[result.limited.map(key=>`${({vocal:'Vo',dance:'Da',visual:'Vi'})[key]} ${Number((result.multipliers[key]*100).toFixed(1))}%`).join('、')]):t('已填入参考属性，体力未变。');fillNotice.hidden=false;
-      }catch(error){if(!disposed&&viewId===currentView&&error.name!=='AbortError'){fillNotice.textContent=t('无法反推属性，请确认舞台资料与支援卡持有信息。');fillNotice.hidden=false;}}
+      }catch(error){if(!disposed&&viewId===currentView&&error.name!=='AbortError'){fillNotice.textContent=t(error.code==='contest_engine_version_mismatch'?errors.contest_engine_version_mismatch:'无法反推属性，请确认舞台资料与支援卡持有信息。');fillNotice.hidden=false;}}
       finally{if(fillHandle===handle)fillHandle=null;if(!disposed&&viewId===currentView){filling=false;sync();}}
     };
     function sync(){
       const busy=search.running||filling;
-      retryPool.hidden=!poolFailure;
+      const mismatch=poolFailure?.code==='contest_engine_version_mismatch';
+      retryPool.hidden=!poolFailure||mismatch;
       retryPool.disabled=busy;
       fields.disabled=busy||!poolResult;
       fill.disabled=fillUnavailable||context.supportCards===undefined;
@@ -375,7 +386,7 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
       ]:[];
 
       let missing='';
-      if(!poolResult)missing=t(poolFailure?'候选准备失败，请重试。当前配置已保留。':'正在准备候选…');
+      if(!poolResult)missing=t(mismatch?errors.contest_engine_version_mismatch:poolFailure?'候选准备失败，请重试。当前配置已保留。':'正在准备候选…');
       else if(unsupportedFixed.length)missing=t('固定配置不支持：{0}',[unsupportedFixed.join('、')]);
       else if(invalidExclusive)missing=t(errors.optimization_invalid_exclusive_customization);
       else if(required.blockingIssue)missing=t(errors[required.blockingIssue]);
@@ -457,7 +468,7 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
         case 'completed':status.textContent=t('搜索完成。');render();break;
         case 'stopped':status.textContent=t('搜索已停止，保留上次完成结果。');break;
         case 'failed':{
-          const error=event.error;status.textContent=t('搜索未完成');const message=el('p',error.code?.startsWith('optimization_budget_')?budgetError(error):t(errors[error.code]??'搜索失败，请检查约束后重试。'),'message error');message.setAttribute('role','alert');failure.append(message);if(error.details?.length)failure.append(el('p',[...new Set(error.details.map(value=>value.name))].join('、'),'small muted'));break;
+          const error=event.error;status.textContent=t('搜索未完成');const message=el('p',error.code?.startsWith('optimization_budget_')?budgetError(error):t(errors[error.code]??'搜索失败，请检查约束后重试。'),'message error');message.setAttribute('role','alert');failure.append(message);if(error.details?.length)failure.append(el('p',[...new Set(error.details.map(value=>value.reason==='stamina_mismatch'?contestCardIssueText(value):value.name))].join('、'),'small muted'));break;
         }
         case 'idle':sync();break;
       }
@@ -469,14 +480,14 @@ export function createContestOptimization({profile,getContext,onRestore,onSave,i
     stop.onclick=search.stop;render();sync();
     function preparePool(){
       if(disposed||currentView!==viewId||search.running||filling)return;
-      poolTask?.cancel();poolFailure=false;sync();
+      poolTask?.cancel();poolFailure=null;sync();
       const handle=startContestCompatibilityAudit(poolOptions);poolTask=handle;
       handle.promise.then(result=>{
         if(disposed||viewId!==currentView||poolTask!==handle)return;
         poolResult={supported:new Set(result.supported),unsupported:result.unsupported};sync();
       }).catch(error=>{
         if(disposed||viewId!==currentView||poolTask!==handle||error.name==='AbortError')return;
-        poolFailure=true;sync();
+        poolFailure=error;sync();
       });
     }
     preparePool();

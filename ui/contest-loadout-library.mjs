@@ -1,4 +1,6 @@
 import {el,openDialog} from './dom.mjs';
+import {contestLoadoutIssue} from '../domain/contest-card-availability.mjs';
+import {contestCardIssueText} from './contest-card-availability.mjs';
 import {t,locale} from '../i18n.mjs';
 import {contestStageName} from './contest-stage-summary.mjs';
 import {contestMemoryCards} from '../domain/contest-simulation.mjs';
@@ -28,6 +30,8 @@ export function loadoutPreview(loadout,conversionRules){
   const items=el('div','','loadout-library-items');
   for(const id of loadout.memories[0]?.examBattleProduceItemIds??[])items.append(itemThumbnail(itemRewardInfo(id)));
   if(items.childElementCount)preview.prepend(items);
+  const issue=contestLoadoutIssue(loadout.memories);
+  if(issue)preview.append(el('p',contestCardIssueText(issue),'small muted'));
   return preview;
 }
 
@@ -54,7 +58,7 @@ export function createContestLoadoutLibrary({profile,lifecycleId,getCurrent,onRe
     function updatePackageActions(){packageToolbar.hidden=view!=='saved';selectAll.disabled=busy||!saved.length;exportButton.disabled=busy||!selectedExports.size;importButton.disabled=busy;}
     function showPreview(rows){
       importPreview=rows;preview.hidden=false;preview.replaceChildren(el('h3',t('编组导入预览')),el('p',t('导入目标：{0}',[document.querySelector('#profile')?.selectedOptions?.[0]?.textContent??t('当前账号')])),el('p',t('确认后新增 {0} 个编组，不覆盖现有编组。',[rows.length])),el('p',t('编组使用当前资料与账号条件恢复，模拟结果需要重新计算。'),'small muted'));
-      const summary=el('ul');for(const row of rows){const item=el('li');item.append(el('strong',row.entry.name),el('span',' · '+t(row.status==='loadable'?'可载入':'需检查')));if(row.reasons.length)item.append(el('p',row.reasons.map(reason=>t(reasonLabels[reason])).join('；'),'small muted'));summary.append(item);}preview.append(summary,confirmImport,cancelImport);confirmImport.disabled=false;
+      const summary=el('ul');for(const row of rows){const item=el('li');item.append(el('strong',row.entry.name),el('span',' · '+t(row.status==='loadable'?'可载入':'需检查')));if(row.reasons.length)item.append(el('p',row.reasons.map(reason=>reason===row.issue?.reason?contestCardIssueText(row.issue):t(reasonLabels[reason])).join('；'),'small muted'));summary.append(item);}preview.append(summary,confirmImport,cancelImport);confirmImport.disabled=false;
     }
     selectAll.onclick=()=>{if(busy)return;const all=saved.every(entry=>selectedExports.has(entry.id));for(const entry of saved)all?selectedExports.delete(entry.id):selectedExports.add(entry.id);draw();};
     exportButton.onclick=()=>{

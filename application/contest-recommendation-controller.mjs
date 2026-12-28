@@ -1,4 +1,5 @@
 import {contestComputeGate} from './contest-compute-gate.mjs';
+import {currentContestCardIssue} from '../domain/contest-card-availability.mjs';
 import {recommendationMemories} from '../domain/contest-recommendations.mjs';
 import {createContestMemoryDraft} from '../domain/contest-loadout.mjs';
 import {memoryExclusiveSkill} from '../domain/catalog.mjs';
@@ -17,7 +18,7 @@ export function createContestRecommendationController({initialState,onEvent=()=>
     captureResults:()=>[...completed],
     setContext(value){
       if(disposed)return false;
-      const next=JSON.stringify([value.stage.id,value.manual,value.supportCards?.map(card=>card.level),value.memories.map(memory=>memory.key),value.conversionRules]);
+      const next=JSON.stringify([value.stage.id,value.manual,value.supportCards?.map(card=>card.level),value.memories.map(memory=>memory.key),value.conversionRules,currentContestCardIssue()]);
       if(signature===next)return false;
       if(invalidate())onEvent({type:'invalidated'});
       context=value;signature=next;

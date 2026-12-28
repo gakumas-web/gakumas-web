@@ -1,4 +1,5 @@
 import {contestComputeGate} from './contest-compute-gate.mjs';
+import {contestLoadoutIssue,rejectContestCardIssue} from '../domain/contest-card-availability.mjs';
 import {startContestSimulation} from './contest-simulation-client.mjs';
 import {createSimulationRecord,rememberSimulation} from './contest-simulation-history.mjs';
 
@@ -23,7 +24,9 @@ export function createContestSimulationController({profile,lifecycleId,onEvent=(
       if(disposed||active)return;
       const task={handle:null,ticket:null};active=task;
       try{
-        const runInput=structuredClone(input);task.ticket=gate.acquire();
+        const runInput=structuredClone(input);
+        rejectContestCardIssue(contestLoadoutIssue(runInput.loadout?.memories??[],runInput.stage));
+        task.ticket=gate.acquire();
         if(task.ticket.waiting){onEvent({type:'queued',runs});await task.ticket.ready;if(!current(task))return;}
         onEvent({type:'started',runs});
         task.handle=start(runInput.request,{runs,multiCore,onProgress:count=>{if(current(task))onEvent({type:'progress',count,runs});}});

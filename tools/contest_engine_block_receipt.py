@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 from contest_baseline_contract import COMMIT, HASH, STAGE_ID, canonical, read_baseline_snapshot
+from contest_engine_tables import valid_quarantine_report
 from content_contract import validate_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,7 +67,8 @@ def failed_ready_stages(audit, ready_ids):
     if any(type(count) is not int or count < 0 for count in counts):
         return []
     total, supported, unsupported, new_unsupported, stage_failures = counts
-    if (not isinstance(audit['unsupported'], list) or not total or total != supported + unsupported
+    if (not valid_quarantine_report(audit) or not isinstance(audit['unsupported'], list)
+            or not total or total != supported + unsupported + summary['quarantined']
             or unsupported != len(audit['unsupported']) or new_unsupported or audit['newUnsupported'] != []
             or stage_failures != len(failed)):
         return []

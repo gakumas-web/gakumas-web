@@ -172,6 +172,11 @@ class FreezeBaselineTest(unittest.TestCase):
         commands = [line for line in workflow.splitlines() if '--site dist' in line and ('update_contest_engine.py' in line or 'audit_contest_engine.mjs' in line)]
         self.assertEqual(len(commands), 3)
         self.assertTrue(all('--baseline-snapshot local/contest-baseline/baseline.json' in command for command in commands))
+        final = workflow.split('      - name: 审计模拟引擎完整公开候选池\n', 1)[1].split('      - name:', 1)[0]
+        self.assertNotIn('        if:', final)
+        self.assertNotIn('--program', final)
+        self.assertIn('audit_contest_engine.mjs --site dist --require-paired-effects', final)
+        self.assertTrue(all('--require-paired-effects' not in line for line in commands if 'update_contest_engine.py' in line))
 
 
 if __name__ == '__main__':

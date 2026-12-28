@@ -154,7 +154,8 @@ class EngineBlockReceiptTest(unittest.TestCase):
                       'stageChecks':[{'id':self.failed,'supported':False,'reason':'unsupported_stage'},
                                      {'id':self.passed,'supported':True}],
                       'pendingStages':[{'id':self.pending,'reasons':['missing_engine_stage']}],
-                      'summary':{'total':2178,'supported':2178,'unsupported':0,'newUnsupported':0,'stageFailures':1},
+                      'quarantinedCards':[],
+                      'summary':{'total':2178,'supported':2178,'unsupported':0,'newUnsupported':0,'stageFailures':1,'quarantined':0},
                       'unsupported':[],'newUnsupported':[]}
         self.write('local/engine-update/audit.json',self.audit)
 
