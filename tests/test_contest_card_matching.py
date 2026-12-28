@@ -7,7 +7,7 @@ import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
-from build_contest_engine import match_skill_card,normalized,custom_matches
+from build_contest_engine import match_skill_card,normalized,custom_matches,card_effects_match
 
 class CardMatchingTests(unittest.TestCase):
     def setUp(self):
@@ -58,6 +58,29 @@ class CardMatchingTests(unittest.TestCase):
         self.effects[row['playEffects'][0]['produceExamEffectId']]['definition']['effectType']='ProduceExamEffectType_Unhandled'
         self.assertEqual(self.match(row,[target])[1],'name')
         self.assertIsNone(self.match(row)[0])
+
+    def test_complex_card_still_rejects_proven_base_stamina_conflicts(self):
+        row=self.data['cards'][1]
+        row['definition'].update(stamina=2,playProduceExamTriggerId='unknown-trigger')
+        for prefix,method in [('', 'name'),('♡','normalized_name')]:
+            target={**self.data['engineCards'][1],'name':prefix+row['name'],'cost':' cost -= 4; '}
+            with self.subTest(method=method):
+                self.assertIs(card_effects_match(row,target,self.effects),False)
+                self.assertEqual(self.match(row,[target]),(None,'effect_mismatch'))
+                corrected={**target,'cost':'cost-=2'}
+                self.assertIsNone(card_effects_match(row,corrected,self.effects))
+                self.assertEqual(self.match(row,[corrected]),(corrected,method))
+
+    def test_complex_card_does_not_infer_uncomparable_stamina_costs(self):
+        row=self.data['cards'][1]
+        row['definition'].update(stamina=2,playProduceExamTriggerId='unknown-trigger')
+        for changes,cost in [({'forceStamina':1},'cost-=4'),({'costType':'ExamCostType_ExamLessonBuff'},'cost-=4'),
+                             ({'costValue':1},'cost-=4'),({},'stamina-=4'),({},'cost-=4;genki+=1'),({},'cost-=4+turnsElapsed')]:
+            source={**row,'definition':{**row['definition'],**changes}}
+            target={**self.data['engineCards'][1],'name':row['name'],'cost':cost}
+            with self.subTest(changes=changes,cost=cost):
+                self.assertIsNone(card_effects_match(source,target,self.effects))
+                self.assertEqual(self.match(source,[target]),(target,'name'))
 
     def test_selected_deck_hold_customization_is_exact(self):
         data=json.loads((ROOT/'tests/fixtures/public-data/contest-hold-customization.json').read_text())

@@ -53,7 +53,9 @@ def reviewed_target(reviewed,kind,key,source,targets,*,matched=None,match_method
     target=matching_targets[0] if len(matching_targets)==1 else None
     source_hash=digest(source);target_hash=digest(target) if target is not None else None
     named_ids=reviewed_name_ids(kind,source,targets) if target is not None else []
-    identity_conflict=len(named_ids)>1 or bool(named_ids and named_ids[0]!=entry['engineId']) or match_method in ('ambiguous_name','ambiguous_normalized_name') or matched is not None and matched['id']!=entry['engineId']
+    # 同名目标的明确费用冲突不能借人工身份回退或指纹推进重新放行。
+    cost_conflict=kind=='cards' and bool(named_ids) and stamina_mismatch(source,target)
+    identity_conflict=cost_conflict or len(named_ids)>1 or bool(named_ids and named_ids[0]!=entry['engineId']) or match_method in ('ambiguous_name','ambiguous_normalized_name') or matched is not None and matched['id']!=entry['engineId']
     if target is None or source_hash!=entry['sourceSha256'] or target_hash!=entry['engineSha256'] or identity_conflict:
         issue={'mappingKind':kind,'key':key,'engineId':entry['engineId'],
                'sourceSha256':source_hash,'reviewedSourceSha256':entry['sourceSha256'],
@@ -275,7 +277,18 @@ def card_structure_matches(row,target):
         and (source is None or source==target['sourceType'])
         and target['forceInitialHand']==definition['isInitial'] and target['unique']==definition['noDeckDuplication'])
 
+def stamina_mismatch(row,target):
+    # 只比较单一固定基础体力；直接扣体力、状态消耗和动态表达式不在这里推断。
+    definition=row['definition']
+    stamina=definition.get('stamina')
+    if (type(stamina) is not int or stamina<0 or definition.get('forceStamina')!=0
+            or definition.get('costType')!='ExamCostType_Unknown' or definition.get('costValue')!=0):
+        return False
+    cost=re.fullmatch(r'\s*cost\s*-=\s*([0-9]+)\s*;?\s*',str(target.get('cost')))
+    return cost is not None and int(cost[1])!=stamina
+
 def card_effects_match(row,target,effects,triggers=None,extended=False):
+    if stamina_mismatch(row,target):return False
     actions=direct_card_actions(row,effects,triggers,extended);definition=row['definition']
     if actions is None or definition['costType']!='ExamCostType_Unknown' or definition['costValue']!=0:return None
     limit={'ProduceCardMovePositionType_Lost':1,'ProduceCardMovePositionType_Grave':0}.get(definition['playMovePositionType'])

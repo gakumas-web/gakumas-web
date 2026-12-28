@@ -92,6 +92,17 @@ class ReviewedMappingTests(unittest.TestCase):
             self.assertEqual(resolutions[0]['engineSha256'],digest(target))
             self.assertEqual(resolutions[0]['reviewedEngineSha256'],reviewed['cards'][key]['engineSha256'])
 
+    def test_reviewed_identity_does_not_restore_rejected_same_name_stamina(self):
+        for suffix in ('','♡'):
+            reviewed,key,source,target=self.name_alignment()
+            before=copy.deepcopy(reviewed)
+            target={**target,'name':source['name']+suffix,'cost':'cost-=4'}
+            source['definition']['stamina']=2
+            self.assertIsNone(self.match_name(source,[target]))
+            with self.subTest(suffix=suffix),self.assertRaises(ReviewedMappingError):
+                reviewed_target(reviewed,'cards',key,source,[target],match_method='effect_mismatch')
+            self.assertEqual(reviewed,before)
+
     def test_identity_preserving_definition_updates_advance_fingerprints_with_evidence(self):
         reviewed,key,source,target=self.name_alignment();before=copy.deepcopy(reviewed)
         changed_source=copy.deepcopy(source);changed_source['definition']['stamina']+=1;changed_source['text']='updated description'
