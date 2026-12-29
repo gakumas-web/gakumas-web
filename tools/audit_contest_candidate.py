@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 from content_contract import MAX_PART, MAX_TOTAL, SCOPES, validate_part
 from contest_engine_tables import read_table, valid_quarantine_report
@@ -21,7 +22,7 @@ STAGE_ID = re.compile(r'contest:pvp_rate_config-([1-9][0-9]*):([0-9]+)\Z')
 MANIFEST = 'review-manifest.json'
 REPORT = 'contest-engine-audit-report.json'
 TOOLS = ('audit_contest_candidate.py', 'audit_contest_engine.mjs', 'build_contest_engine.py',
-         'update_contest_engine.py', 'contest_engine_tables.py', 'contest_status_effects.py',
+         'update_contest_engine.py', 'public_git.py', 'contest_engine_tables.py', 'contest_status_effects.py',
          'contest-engine-source.json', 'contest-engine-reviewed-mappings.json',
          'contest-status-effects.json', 'contest-engine-compatibility-baseline.json',
          'content_contract.py', 'image_delivery.py', 'reference_contract.py', 'contest_baseline_contract.py')
@@ -380,8 +381,10 @@ def audit_candidate(candidate_content, baseline_content, engine_commit, auditor_
         write_json(output / 'expected-stage-ids.json', expected)
         lock = production.read(root / 'tools/contest-engine-source.json')
         cache = root / 'local/engine-source-cache'
-        before = production.snapshot(cache, lock['commit'])
-        after = before if engine_commit == lock['commit'] else production.snapshot(cache, engine_commit)
+        # 合并前审计另有外层时限，两个提交共享取源预算，给后续构建、回归与报告留出时间。
+        deadline = time.monotonic() + 150
+        before = production.snapshot(cache, lock['commit'], deadline=deadline)
+        after = before if engine_commit == lock['commit'] else production.snapshot(cache, engine_commit, deadline=deadline)
         production.assess(lock, before, after, engine_commit)
         engine_lock = {'repository': 'gakumas-tools/gakumas-tools', 'commit': engine_commit,
                        'files': {name: sha(raw) for name, raw in sorted(after.items())}}

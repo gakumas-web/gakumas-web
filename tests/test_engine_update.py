@@ -57,11 +57,11 @@ class EngineUpdateTest(unittest.TestCase):
             files={self.code:b'code',csv_name:b'id,name\n1,one\n'}
             if legacy:files[self.name]=self.before[self.name]
             def git(root,*args):
-                if args[0]=='ls-tree':return '\n'.join('100644 blob '+'0'*40+'\t'+name for name in files).encode()
-                if args[0]=='show':return files[args[1].split(':',1)[1]]
-                return b''
-            with TemporaryDirectory() as temporary,patch.object(engine,'git',side_effect=git),patch.object(engine.subprocess,'run',return_value=subprocess.CompletedProcess([],0)):
-                result=engine.snapshot(temporary,'1'*40)
+                if args[0]=='ls-tree':return '\n'.join(f'100644 blob {index:040x}\t{name}' for index,name in enumerate(files)).encode()
+                self.assertEqual(args[:2],('cat-file','blob'))
+                return list(files.values())[int(args[2],16)]
+            with TemporaryDirectory() as temporary,patch.object(engine,'git',side_effect=git):
+                result=engine.read_snapshot(temporary,'1'*40)
             expected={name:raw for name,raw in files.items() if not legacy or name!=csv_name}
             self.assertEqual(result,expected)
 

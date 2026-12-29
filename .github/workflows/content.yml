@@ -29,8 +29,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: 恢复上次核对的引擎对象包
+        id: engine-packs
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: local/engine-source-cache/packs
+          key: engine-packs-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: engine-packs-v1-
       - name: 核对已发布资料与线上频道
         id: source
+        timeout-minutes: 25
         run: python -B tools/sync_content.py --check-site
       - name: 恢复相同舞台列数错误的失败收据
         id: stage-cache
@@ -98,6 +107,27 @@ jobs:
           name: engine-update-plan
           path: local/content-source/engine-update.json
           if-no-files-found: ignore
+      - name: 只留本次使用的对象包供后续同步
+        id: pack-set
+        if: steps.source.outputs.ready == 'true'
+        continue-on-error: true
+        shell: bash
+        working-directory: local/engine-source-cache
+        run: |
+          commits=$(jq -er '.repository_base_commit, .base_commit, .candidate_commit' ../content-source/engine-update.json | sort -u)
+          mv packs restored
+          mkdir packs
+          for commit in $commits; do
+            [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+            cp "restored/$commit.pack" packs/
+          done
+      - name: 保存更新后的引擎对象包
+        if: steps.pack-set.outcome == 'success' && steps.engine-packs.outputs.cache-matched-key != format('engine-packs-v1-{0}', hashFiles('local/engine-source-cache/packs/*.pack'))
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: local/engine-source-cache/packs
+          key: engine-packs-v1-${{ hashFiles('local/engine-source-cache/packs/*.pack') }}
   publish:
     needs: detect
     if: needs.detect.outputs.changed == 'true' && needs.detect.outputs.engine_blocked != 'true'

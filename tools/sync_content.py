@@ -6,11 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
-from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
+from public_git import fetched, git
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT/'resources/content-publication.json'
@@ -37,24 +36,17 @@ def validate_source(source):
     return source
 
 
-def git(root, *args):
-    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_ASKPASS': '/bin/false'}
-    result = subprocess.run(['git', '-c', 'credential.helper=', *args], cwd=root, env=env, capture_output=True)
-    if result.returncode:raise RuntimeError('公开资料引用读取失败：'+args[0])
-    return result.stdout
-
-
 def resolve_source(config=CONFIG):
     config = json.loads(Path(config).read_text())
     if config.get('format') != 'gakumas-content-publication-source' or config.get('schema_version') != 1 or config.get('repository') != REPOSITORY or config.get('ref') != 'refs/heads/content-channel' or config.get('path') != 'pages-source.json':
         raise ValueError('公共资料引用源配置无效')
     (ROOT/'local').mkdir(exist_ok=True)
-    with TemporaryDirectory(prefix='content-source-', dir=ROOT/'local') as temporary:
-        root = Path(temporary);git(root, 'init', '--quiet')
-        found = git(root, 'ls-remote', REPOSITORY, config['ref']).decode().strip()
-        if not found:return None
-        # 每次构建只解析一次；后续缓存键与实际构建使用同一份固定引用。
-        git(root, 'fetch', '--quiet', '--depth=1', REPOSITORY, config['ref'])
+    found = git(ROOT/'local', 'ls-remote', REPOSITORY, config['ref']).decode().split()
+    if not found:return None
+    if len(found) != 2 or not COMMIT.fullmatch(found[0]) or found[1] != config['ref']:
+        raise ValueError('公共资料引用提交身份无效')
+    # 同次任务的重试固定在已探测到的提交，部署前仍重新探测频道。
+    with fetched(ROOT/'local', REPOSITORY, found[0]) as root:
         raw = git(root, 'show', 'FETCH_HEAD:'+config['path'])
         if len(raw) > MAX_SOURCE:raise ValueError('公共资料引用超过大小限制')
         return validate_source(json.loads(raw))

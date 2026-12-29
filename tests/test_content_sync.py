@@ -1,5 +1,6 @@
 """验证公开资料引用边界、同版本不同身份和发布前的新旧引用核对。"""
 from http.client import IncompleteRead
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -39,14 +40,22 @@ class ContentSyncTest(unittest.TestCase):
         self.assertFalse(sync.same_release(candidate,None))
 
     def test_missing_publication_does_not_invent_a_new_version(self):
-        with patch.object(sync,'git',side_effect=[b'',b'']) as git:
+        with patch.object(sync,'git',return_value=b'') as git:
             self.assertIsNone(sync.resolve_source())
-            self.assertEqual(git.call_count,2)
+            self.assertEqual(git.call_count,1)
 
     def test_resolution_uses_one_frozen_json_snapshot(self):
-        with patch.object(sync,'git',side_effect=[b'',b'1'*40+b' refs/heads/content-channel',b'',json.dumps(source()).encode()]) as git:
+        with patch.object(sync,'git',side_effect=[b'1'*40+b' refs/heads/content-channel',json.dumps(source()).encode()]) as git, \
+                patch.object(sync,'fetched',return_value=nullcontext(ROOT)) as fetch:
             self.assertEqual(sync.resolve_source(),source())
+            fetch.assert_called_once_with(ROOT/'local',sync.REPOSITORY,'1'*40)
             self.assertEqual(git.call_args.args[-1],'FETCH_HEAD:pages-source.json')
+
+    def test_malformed_or_ambiguous_channel_is_not_bootstrap(self):
+        for result in [b'wrong refs/heads/content-channel',b'1'*40+b' refs/heads/other',b'1'*40+b' refs/heads/content-channel\nextra']:
+            with patch.object(sync,'git',return_value=result),patch.object(sync,'fetched') as fetch:
+                with self.assertRaisesRegex(ValueError,'提交身份'):sync.resolve_source()
+                fetch.assert_not_called()
 
     def test_new_reference_rejects_a_stale_deployment(self):
         with TemporaryDirectory() as temporary:

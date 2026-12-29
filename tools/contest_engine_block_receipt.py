@@ -81,14 +81,14 @@ def read_json(path):
 
 def stage_column_failure(root, plan):
     from contest_engine_tables import StageColumnError, parse_csv
-    from update_contest_engine import git
+    from update_contest_engine import cached_snapshot
 
     files = plan['lock']['files']
     if STAGE_CSV not in files or 'packages/gakumas-data/json/stages.json' in files:
         return
     # inspect 已固定并核对所有文件。这里只读同一 Git 对象，不重新解析 HEAD。
     commit = plan['selected_commit']
-    raw = git(root/'local/engine-source-cache', 'show', commit + ':' + STAGE_CSV)
+    raw = cached_snapshot(root/'local/engine-source-cache', commit)[STAGE_CSV]
     if digest(raw) != files[STAGE_CSV]:
         raise ValueError('预检舞台文件与候选来源锁不一致')
     try:

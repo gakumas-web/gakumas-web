@@ -34,7 +34,8 @@ class StagePreflightTest(unittest.TestCase):
         }))
         self.enterContext(patch.object(sync, 'ROOT', self.root))
         self.enterContext(patch.object(receipt, 'ROOT', self.root))
-        self.git = self.enterContext(patch.object(engine, 'git', return_value=self.malformed))
+        self.snapshot = self.enterContext(patch.object(engine, 'cached_snapshot',
+                                                       return_value={receipt.STAGE_CSV: self.malformed}))
         self.plan = engine_plan()
         self.plan['lock']['files'] = {receipt.STAGE_CSV: receipt.digest(self.malformed)}
         self.enterContext(patch.object(engine, 'inspect', return_value=self.plan))
@@ -77,9 +78,8 @@ class StagePreflightTest(unittest.TestCase):
         self.assertIn('未发布', summary)
         self.assertIn('记录 220', summary)
         self.assertIn('/test/web/actions/runs/101/attempts/1', summary)
-        self.assertEqual(self.git.call_count, 4)
-        self.git.assert_called_with(self.root/'local/engine-source-cache', 'show',
-                                    self.plan['selected_commit'] + ':' + receipt.STAGE_CSV)
+        self.assertEqual(self.snapshot.call_count, 4)
+        self.snapshot.assert_called_with(self.root/'local/engine-source-cache', self.plan['selected_commit'])
 
     def test_different_revision_fault_or_source_cannot_reuse_receipt(self):
         self.first_failure()
@@ -89,8 +89,9 @@ class StagePreflightTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.preflight(True)
         self.env['GITHUB_SHA'] = '3'*40
-        self.git.return_value = b'id,name,linkTurnCounts\n221,other\n'
-        self.plan['lock']['files'][receipt.STAGE_CSV] = receipt.digest(self.git.return_value)
+        raw = b'id,name,linkTurnCounts\n221,other\n'
+        self.snapshot.return_value = {receipt.STAGE_CSV: raw}
+        self.plan['lock']['files'][receipt.STAGE_CSV] = receipt.digest(raw)
         self.assertNotEqual(self.detect(), first_key)
         with self.assertRaises(ValueError):
             self.preflight(True)
@@ -145,11 +146,11 @@ class StagePreflightTest(unittest.TestCase):
     def test_transport_corruption_and_untyped_errors_stay_failures(self):
         self.first_failure()
         self.detect()
-        with patch.object(engine, 'git', side_effect=RuntimeError('读取失败')), self.assertRaises(RuntimeError):
+        with patch.object(engine, 'cached_snapshot', side_effect=RuntimeError('读取失败')), self.assertRaises(RuntimeError):
             self.preflight(True)
         with patch.object(tables, 'parse_csv', side_effect=ValueError('引擎舞台 CSV 列数异常')), self.assertRaises(ValueError):
             self.preflight(True)
-        with patch.object(engine, 'git', return_value=b'other'), self.assertRaisesRegex(ValueError, '来源锁'):
+        with patch.object(engine, 'cached_snapshot', return_value={receipt.STAGE_CSV: b'other'}), self.assertRaisesRegex(ValueError, '来源锁'):
             self.preflight(True)
         self.assertEqual(self.output.read_text(), '')
 

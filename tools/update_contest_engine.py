@@ -8,10 +8,12 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from contest_engine_tables import parse_csv,valid_quarantine_report
 from contest_baseline_contract import read_baseline_snapshot
+from public_git import fetched, git
 
 ROOT=Path(__file__).resolve().parents[1]
 REPOSITORY='https://github.com/gakumas-tools/gakumas-tools.git'
@@ -26,32 +28,79 @@ def write(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True);path.write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
 
 
-def git(root,*args):
-    result=subprocess.run(['git','-c','credential.helper=',*args],cwd=root,env={**os.environ,'GIT_TERMINAL_PROMPT':'0','GIT_ASKPASS':'/bin/false'},capture_output=True,timeout=180)
-    if result.returncode:raise RuntimeError('引擎公开来源读取失败：'+args[0])
-    return result.stdout
-
-
 def latest_commit():
-    commit=git(ROOT,'ls-remote',REPOSITORY,'HEAD').decode().split()[0]
-    if not re.fullmatch('[a-f0-9]{40}',commit):raise ValueError('引擎提交身份无效')
-    return commit
+    (ROOT/'local').mkdir(exist_ok=True)
+    fields=git(ROOT/'local','ls-remote',REPOSITORY,'HEAD').decode().split()
+    if len(fields)!=2 or fields[1]!='HEAD' or not re.fullmatch('[a-f0-9]{40}',fields[0]):
+        raise ValueError('引擎提交身份无效')
+    return fields[0]
 
 
-def snapshot(root,commit):
-    root=Path(root);root.mkdir(parents=True,exist_ok=True);git(root,'init','--quiet')
-    present=subprocess.run(['git','cat-file','-e',commit+'^{commit}'],cwd=root,capture_output=True,timeout=30).returncode==0
-    if not present:git(root,'fetch','--quiet','--depth=1',REPOSITORY,commit)
-    tree=git(root,'ls-tree','-r',commit,'LICENSE','packages/gakumas-data','packages/gakumas-engine').decode().splitlines()
-    files={};names={line.split('\t')[1] for line in tree}
+def runtime_objects(root,commit):
+    tree=git(root,'ls-tree','-rt',commit,'LICENSE','packages/gakumas-data','packages/gakumas-engine').decode().splitlines()
+    files={};trees=set();names={line.split('\t')[1] for line in tree}
     for line in tree:
-        metadata,name=line.split('\t');mode,kind,_=metadata.split()
+        metadata,name=line.split('\t');mode,kind,oid=metadata.split()
+        if kind=='tree':
+            trees.add(oid)
+            continue
         if name!='LICENSE' and Path(name).suffix not in ('.js','.mjs','.cjs','.json','.csv'):continue
         # 历史来源由 JSON 驱动，保留其既有锁；切换后的 CSV 才属于运行输入。
         if Path(name).suffix=='.csv' and name.replace('/csv/','/json/').removesuffix('.csv')+'.json' in names:continue
         if mode!='100644' or kind!='blob':raise ValueError('引擎运行文件类型变化：'+name)
-        files[name]=git(root,'show',commit+':'+name)
-    return files
+        files[name]=oid
+    return files,trees
+
+
+def read_snapshot(repo,commit):
+    files,_=runtime_objects(repo,commit)
+    return {name:git(repo,'cat-file','blob',oid) for name,oid in files.items()}
+
+
+def cached_snapshot(root,commit):
+    # 缓存只含 Git 对象，不恢复仓库配置、引用、索引或钩子。空仓库内重新验包并从指定提交遍历。
+    if not re.fullmatch('[a-f0-9]{40}',commit):raise ValueError('引擎提交身份无效')
+    pack=Path(root)/'packs'/(commit+'.pack')
+    if pack.is_symlink() or not pack.is_file() or pack.stat().st_size>64*1024*1024:
+        raise ValueError('引擎对象包不存在或无效')
+    with TemporaryDirectory(dir=root) as repo:
+        git(repo,'init','--quiet')
+        git(repo,'index-pack','--stdin',input=pack.read_bytes())
+        if git(repo,'cat-file','-t',commit).strip()!=b'commit':
+            raise ValueError('引擎缓存提交身份无效')
+        return read_snapshot(repo,commit)
+
+
+def snapshot(root,commit,*,deadline=None):
+    if not re.fullmatch('[a-f0-9]{40}',commit):raise ValueError('引擎提交身份无效')
+    root=Path(root)
+    packs=root/'packs'
+    packs.mkdir(parents=True,exist_ok=True)
+    pack=packs/(commit+'.pack')
+    if pack.exists():
+        try:
+            files=cached_snapshot(root,commit)
+        except (RuntimeError,ValueError):
+            print(f'引擎对象包无效，重新读取固定提交 {commit[:12]}。',file=sys.stderr)
+        else:
+            print(f'已校验引擎对象包 {commit[:12]}。')
+            return files
+
+    def blobs(repo,revision):
+        return sorted(set(runtime_objects(repo,revision)[0].values()))
+
+    with fetched(root,REPOSITORY,commit,blobs=blobs,deadline=deadline) as repo:
+        files,trees=runtime_objects(repo,commit)
+        # 仅封装本次提交、路径证明和实际运行文件，不包含历史及无关图片。
+        objects={commit,git(repo,'rev-parse',commit+'^{tree}').decode().strip(),*trees,*files.values()}
+        raw=git(repo,'pack-objects','--stdout',input=('\n'.join(sorted(objects))+'\n').encode())
+        with TemporaryDirectory(dir=root) as temporary:
+            pending=Path(temporary)/'packs'/pack.name
+            pending.parent.mkdir()
+            pending.write_bytes(raw)
+            result=cached_snapshot(temporary,commit)
+            pending.replace(pack)
+    return result
 
 
 def assess(lock,before,after,commit):
