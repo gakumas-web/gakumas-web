@@ -17,6 +17,8 @@ import public_git as public
 
 
 URL = 'https://example.invalid/private-argument.git'
+CNB = 'https://cnb.cool/birdnest_333/gakumas-data.git'
+ENGINE = 'https://github.com/gakumas-tools/gakumas-tools.git'
 UNAVAILABLE = b"fatal: unable to access 'https://example.invalid/secret': The requested URL returned error: 503"
 
 
@@ -57,10 +59,11 @@ class PublicGitTest(unittest.TestCase):
         self.assertEqual(env['GIT_TERMINAL_PROMPT'], '0')
         self.assertEqual(env['GIT_ASKPASS'], '/bin/false')
         self.assertIn('credential.helper=', cmd)
-        if URL not in cmd:
+        if not any(arg in cmd for arg in ('fetch', 'ls-remote')):
             self.assertEqual(env['GIT_ALLOW_PROTOCOL'], '')
             return self.popen(cmd, **kwargs)
         self.assertEqual(env['GIT_ALLOW_PROTOCOL'], 'https')
+        repository, = [arg for arg in cmd if arg in (URL, CNB, ENGINE)]
         self.network.append((kwargs['cwd'], cmd.copy()))
         action = self.actions.pop(0) if self.actions else None
         if isinstance(action, bytes):
@@ -70,7 +73,7 @@ class PublicGitTest(unittest.TestCase):
         if isinstance(action, str):
             return self.popen([sys.executable, '-B', '-c', action], **kwargs)
         # 仅测试替身把公开地址替换成本次临时对象库，真实 Git 负责浅取、过滤和打包。
-        cmd[cmd.index(URL)] = self.origin.as_uri()
+        cmd[cmd.index(repository)] = self.origin.as_uri()
         env['GIT_ALLOW_PROTOCOL'] = 'file'
         return self.popen(cmd, **kwargs)
 
@@ -82,6 +85,8 @@ class PublicGitTest(unittest.TestCase):
             self.assertEqual(list(self.parent.iterdir()), [])
         self.assertNotIn('secret', self.log.getvalue())
         self.assertNotIn('private-argument', self.log.getvalue())
+        self.assertNotIn('https://', self.log.getvalue())
+        self.assertNotIn(self.revision[:12], self.log.getvalue())
 
     def test_partial_write_is_removed_before_retry_and_consumer_is_not_retried(self):
         self.actions = [UNAVAILABLE]
@@ -143,13 +148,84 @@ class PublicGitTest(unittest.TestCase):
 
     def test_retry_exhaustion_and_ref_recovery(self):
         self.actions = [UNAVAILABLE] * 3
-        with self.assertRaisesRegex(RuntimeError, '次数耗尽'), self.fetch():
+        with self.assertRaisesRegex(public.TransientExhausted, '次数耗尽') as failure, self.fetch():
             self.fail()
+        self.assertEqual(failure.exception.source, 'other')
         self.assertEqual(len(set(path for path, _ in self.network)), 3)
         self.assertEqual([call.args for call in self.sleep.call_args_list], [(2,), (4,)])
         self.assertIn('HTTP 503', self.log.getvalue())
         self.actions = [b'Could not resolve host: example.invalid', "print('ok')"]
         self.assertEqual(public.git(self.root, 'ls-remote', URL, 'HEAD'), b'ok\n')
+
+    def test_three_complete_ref_timeouts_are_classified_and_redacted(self):
+        self.assertEqual((public.REF_BUDGET, public.REF_TIMEOUT, public.BACKOFF), (90, 25, (2, 4)))
+        self.assertGreater(public.REF_BUDGET, 3*public.REF_TIMEOUT + sum(public.BACKOFF))
+        self.actions = ['import time; time.sleep(10)'] * 3
+        with patch.object(public, 'REF_TIMEOUT', 0.15), self.assertRaises(public.TransientExhausted) as error:
+            public.git(self.root, 'ls-remote', CNB, 'refs/heads/private-argument')
+        failure = error.exception
+        self.assertEqual((failure.source, failure.operation, failure.attempts), ('cnb-content', 'ls-remote', 3))
+        self.assertIs(type(failure.attempts), int)
+        self.assertEqual(len(self.network), 3)
+        self.assertEqual(self.log.getvalue().count('超时'), 3)
+        self.assertIn('cnb-content ls-remote 第 3 次（时限 0.15 秒）', self.log.getvalue())
+        self.assertIn('超时', failure.last_diagnostic)
+        self.assertNotIn('private-argument', failure.last_diagnostic)
+        self.assertNotIn('https://', str(failure))
+        self.assertNotIn('private-argument', str(failure))
+        self.assertFalse(list(self.root.glob('public-ref-*')))
+
+    def test_three_batch_failures_report_network_operation_not_revision(self):
+        self.actions = [None, UNAVAILABLE] * 3
+        with self.assertRaises(public.TransientExhausted) as error, public.fetched(
+                self.parent, ENGINE, self.revision, blobs=lambda *_: [self.blob]):
+            self.fail()
+        failure = error.exception
+        self.assertEqual((failure.source, failure.operation, failure.attempts), ('github-engine', 'fetch', 3))
+        self.assertIn('github-engine fetch（批量对象） 第 3 次', self.log.getvalue())
+        self.assertEqual(len(self.network), 6)
+        self.assertIn('HTTP 503', failure.last_diagnostic)
+        for sensitive in (ENGINE, self.revision[:12], self.blob[:12], 'secret'):
+            self.assertNotIn(sensitive, self.log.getvalue() + str(failure) + failure.last_diagnostic)
+
+    def test_permanent_last_failure_or_mixed_diagnostics_cannot_be_classified(self):
+        for last in (b'SSL certificate problem', b'Permission denied', b'unknown',
+                     UNAVAILABLE+b'\nfatal: bad object', b'HTTP 503', b'fatal: early EOF'):
+            with self.subTest(last=last):
+                self.actions = [UNAVAILABLE, UNAVAILABLE, last]
+                with self.assertRaises(RuntimeError) as error:
+                    public.git(self.root, 'ls-remote', ENGINE, 'HEAD')
+                self.assertIs(type(error.exception), RuntimeError)
+                self.assertIn('不重试', str(error.exception))
+                self.assertNotIn('secret', str(error.exception))
+
+    def test_last_timeout_clipped_by_budget_is_not_transient_exhaustion(self):
+        self.actions = [UNAVAILABLE, UNAVAILABLE, 'import time; time.sleep(10)']
+        with patch.object(public, 'REF_BUDGET', 0.6), patch.object(public, 'BACKOFF', (0, 0)):
+            with self.assertRaisesRegex(RuntimeError, '预算') as error:
+                public.git(self.root, 'ls-remote', CNB, 'HEAD')
+        self.assertIs(type(error.exception), RuntimeError)
+        self.assertEqual(len(self.network), 3)
+
+    def test_selection_time_is_not_a_third_network_failure(self):
+        self.actions = [UNAVAILABLE, UNAVAILABLE, None]
+        with patch.object(public.time, 'monotonic', return_value=0) as now:
+            def select(repo, revision):
+                now.return_value = public.FETCH_TIMEOUT + 1
+                return [self.blob]
+            with self.assertRaisesRegex(RuntimeError, '选择超时') as error, self.fetch(select):
+                self.fail()
+        self.assertIs(type(error.exception), RuntimeError)
+        self.assertEqual(len(self.network), 3)
+
+    def test_last_local_error_is_not_reclassified_by_message(self):
+        def select(*args):
+            raise RuntimeError('The requested URL returned error: 503')
+        self.actions = [UNAVAILABLE, UNAVAILABLE, None]
+        with self.assertRaises(RuntimeError) as error, self.fetch(select):
+            self.fail()
+        self.assertIs(type(error.exception), RuntimeError)
+        self.assertEqual(len(self.network), 3)
 
     def test_only_recognized_transport_with_matching_tail_retries(self):
         rpc = b'error: RPC failed; curl 56 Recv failure: Connection reset by peer'
@@ -166,8 +242,9 @@ class PublicGitTest(unittest.TestCase):
 
     def test_ref_deadline_and_local_timeout_cannot_extend_budget(self):
         self.actions = ['import time; time.sleep(10)']
-        with patch.object(public, 'REF_BUDGET', 0.2), self.assertRaisesRegex(RuntimeError, '预算'):
+        with patch.object(public, 'REF_BUDGET', 0.2), self.assertRaisesRegex(RuntimeError, '预算') as error:
             public.git(self.root, 'ls-remote', URL, 'HEAD')
+        self.assertIs(type(error.exception), RuntimeError)
         self.assertEqual(len(self.network), 1)
         self.sleep.assert_not_called()
         self.network.clear()

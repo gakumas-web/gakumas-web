@@ -14,6 +14,9 @@ concurrency:
 jobs:
   detect:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       changed: ${{ steps.source.outputs.changed }}
       engine_blocked: ${{ steps.stage-preflight.outputs.blocked == 'true' || steps.engine-block-receipt.outputs.blocked == 'true' }}
@@ -40,7 +43,33 @@ jobs:
       - name: 核对已发布资料与线上频道
         id: source
         timeout-minutes: 25
-        run: python -B tools/sync_content.py --check-site
+        run: python -B tools/sync_probe.py --check-site
+      # 两个带版本的步骤名是下一轮读取的正向证据，须与 sync_probe.py 一起维护。
+      - name: 确认本轮取源成功（v1）
+        if: steps.source.outputs.ready == 'true'
+        run: |
+          test -s local/content-source/pages-source.json
+          test -s local/content-source/engine-update.json
+      - name: 核对相邻同步的取源状态
+        if: steps.source.outputs.network_exhausted == 'true'
+        env:
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: python -B tools/sync_probe.py --authorize
+      - name: 保存本轮瞬态取源故障证据
+        id: network-evidence
+        if: steps.source.outputs.network_exhausted == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sync-network-deferred
+          path: local/sync-network.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: 确认 deferred 并跳过发布（v1）
+        if: steps.source.outputs.network_exhausted == 'true'
+        env:
+          EVIDENCE_ID: ${{ steps.network-evidence.outputs.artifact-id }}
+          EVIDENCE_DIGEST: ${{ steps.network-evidence.outputs.artifact-digest }}
+        run: python -B tools/sync_probe.py --confirm
       - name: 恢复相同舞台列数错误的失败收据
         id: stage-cache
         if: steps.source.outputs.stage_column_key != ''
@@ -101,7 +130,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: 保存引擎更新核对报告
-        if: always()
+        if: always() && steps.source.outputs.network_exhausted != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: engine-update-plan
