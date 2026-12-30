@@ -8,8 +8,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
@@ -48,7 +49,10 @@ class PublicGitTest(unittest.TestCase):
         self.network = []
         self.actions = []
         self.log = self.enterContext(redirect_stderr(io.StringIO()))
-        self.sleep = self.enterContext(patch.object(public.time, 'sleep'))
+        # 只替换取源模块的时钟，避免把 subprocess 等待子进程的休眠计为网络退避。
+        self.sleep = Mock()
+        clock = SimpleNamespace(sleep=self.sleep, monotonic=time.monotonic)
+        self.enterContext(patch.object(public, 'time', clock))
         self.popen = subprocess.Popen
         self.enterContext(patch.object(public.subprocess, 'Popen', side_effect=self.launch))
 
@@ -87,6 +91,14 @@ class PublicGitTest(unittest.TestCase):
         self.assertNotIn('private-argument', self.log.getvalue())
         self.assertNotIn('https://', self.log.getvalue())
         self.assertNotIn(self.revision[:12], self.log.getvalue())
+
+    def test_retry_clock_is_private_to_public_git(self):
+        self.assertIsNot(time.sleep, self.sleep)
+        self.assertIs(public.time.monotonic, time.monotonic)
+        with patch.object(public.time, 'monotonic', return_value=0) as now:
+            self.assertIsNot(time.monotonic, now)
+            self.assertEqual(public.time.monotonic(), 0)
+        self.sleep.assert_not_called()
 
     def test_partial_write_is_removed_before_retry_and_consumer_is_not_retried(self):
         self.actions = [UNAVAILABLE]

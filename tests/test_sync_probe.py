@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import patch
 
@@ -73,7 +74,7 @@ class ProbeTest(unittest.TestCase):
             raise public_git._Transient('超时')
         def resolve():
             return public_git.git(self.root, 'ls-remote', repository, 'HEAD')
-        with patch.object(public_git, '_run', side_effect=run), patch.object(public_git.time, 'sleep'), \
+        with patch.object(public_git, '_run', side_effect=run), patch.object(public_git, 'time', monotonic=time.monotonic), \
                 patch.object(sync, 'resolve_source', side_effect=resolve):
             probe.detect()
 
