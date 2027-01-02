@@ -8,8 +8,8 @@ from pathlib import Path
 import re
 from urllib.error import HTTPError
 from urllib.parse import urljoin
-from urllib.request import Request, urlopen
 from public_git import fetched, git
+from site_metadata import read_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT/'resources/content-publication.json'
@@ -54,12 +54,10 @@ def resolve_source(config=CONFIG):
 
 def online_channel(site_url):
     try:
-        with urlopen(Request(urljoin(site_url, 'content/channel.json'), headers={'Cache-Control': 'no-cache', 'User-Agent': 'gakumas-content-sync'}), timeout=30) as response:
-            raw = response.read(MAX_SOURCE+1)
+        raw = read_metadata(urljoin(site_url, 'content/channel.json'))
     except HTTPError as error:
         if error.code == 404:return None, ''
         raise RuntimeError('线上公共资料频道读取失败，HTTP '+str(error.code)) from None
-    if len(raw) > MAX_SOURCE:raise ValueError('线上公共资料频道超过大小限制')
     channel = json.loads(raw)
     if channel.get('format') != 'gakumas-content-channel' or channel.get('schema_version') != 1:raise ValueError('线上公共资料频道格式无效')
     return channel, sha256(raw).hexdigest()

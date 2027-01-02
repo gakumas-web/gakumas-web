@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 from contest_engine_tables import parse_csv,valid_quarantine_report
 from contest_baseline_contract import read_baseline_snapshot
 from public_git import fetched, git
+from site_metadata import read_metadata
 
 ROOT=Path(__file__).resolve().parents[1]
 REPOSITORY='https://github.com/gakumas-tools/gakumas-tools.git'
@@ -150,7 +151,7 @@ def download(url,limit=128*1024*1024):
 
 
 def deployed_lock(site_url):
-    try:return json.loads(download(site_url.rstrip('/')+'/content/engine-source.json',64*1024))
+    try:return json.loads(read_metadata(site_url.rstrip('/')+'/content/engine-source.json'))
     except HTTPError as error:
         if error.code!=404:raise
         return None

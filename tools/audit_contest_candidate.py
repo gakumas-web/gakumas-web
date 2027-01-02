@@ -22,7 +22,7 @@ STAGE_ID = re.compile(r'contest:pvp_rate_config-([1-9][0-9]*):([0-9]+)\Z')
 MANIFEST = 'review-manifest.json'
 REPORT = 'contest-engine-audit-report.json'
 TOOLS = ('audit_contest_candidate.py', 'audit_contest_engine.mjs', 'build_contest_engine.py',
-         'update_contest_engine.py', 'public_git.py', 'contest_engine_tables.py', 'contest_status_effects.py',
+         'update_contest_engine.py', 'public_git.py', 'site_metadata.py', 'contest_engine_tables.py', 'contest_status_effects.py',
          'contest-engine-source.json', 'contest-engine-reviewed-mappings.json',
          'contest-status-effects.json', 'contest-engine-compatibility-baseline.json',
          'content_contract.py', 'image_delivery.py', 'reference_contract.py', 'contest_baseline_contract.py')

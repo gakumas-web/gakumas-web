@@ -28,6 +28,10 @@ on:
         description: '本轮已固定并校验的公共资料引用制品'
         type: string
         required: true
+      engine_pack_key:
+        description: '本轮检测的引擎对象包缓存键；未命中仍按固定提交取源'
+        type: string
+        default: ''
       engine_block_receipt_key:
         description: '仅用于记录已完整审计的定时引擎候选失败'
         type: string
@@ -58,15 +62,16 @@ jobs:
     outputs:
       site_sha256: ${{ steps.site-identity.outputs.site_sha256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+          package-manager-cache: false
       - run: node --test tests/*.test.mjs
       - run: python -B tools/check_public.py
       - run: pip install -r requirements-build.txt
@@ -95,7 +100,7 @@ jobs:
           gh run download "$REUSE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name portable-site --dir dist
       - name: 读取自动更新固定引用
         if: inputs.reuse_run_id == '' && inputs.content_source_artifact != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.content_source_artifact }}
           path: local/content-source
@@ -110,7 +115,7 @@ jobs:
           echo "key=$pages_image_key" >> "$GITHUB_OUTPUT"
       - name: 恢复图片构建缓存
         if: inputs.reuse_run_id == ''
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: local/pages-image-cache/${{ steps.image-key.outputs.key }}
@@ -130,7 +135,7 @@ jobs:
           fi
       - name: 保存新生成的图片缓存
         if: steps.site.outputs.cache_saved == 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: local/pages-image-cache/${{ steps.image-key.outputs.key }}
@@ -140,6 +145,13 @@ jobs:
         run: |
           python -m pip install PyYAML==6.0.3
           npm install --prefix local/engine-tools --no-save --ignore-scripts esbuild@0.28.1
+      - name: 复用检测阶段的引擎对象包，构建时重新验包
+        if: inputs.reuse_run_id == '' && inputs.content_source_artifact != '' && inputs.engine_pack_key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: local/engine-source-cache/packs
+          key: ${{ inputs.engine_pack_key }}
       - name: 核对并应用配套引擎更新
         if: inputs.reuse_run_id == ''
         id: engine-update
@@ -172,7 +184,7 @@ jobs:
       - name: 保存引擎候选与固定来源
         id: engine-update-artifact
         if: always() && inputs.reuse_run_id == ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-update
           path: |
@@ -215,7 +227,7 @@ jobs:
           PY
       - name: 保存模拟交互验收证据
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: contest-browser-acceptance
           path: |
@@ -226,7 +238,7 @@ jobs:
       - name: 保存模拟引擎审计报告
         id: contest-audit-artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: contest-engine-audit
           path: |
@@ -239,7 +251,7 @@ jobs:
           failure() && steps.engine-block-receipt.outputs.recorded == 'true'
           && steps.engine-update-artifact.outcome == 'success' && steps.engine-update-artifact.outputs.artifact-id != ''
           && steps.contest-audit-artifact.outcome == 'success' && steps.contest-audit-artifact.outputs.artifact-id != ''
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: local/engine-block-receipt.json
@@ -261,7 +273,7 @@ jobs:
             echo '已尝试保存舞台回归收据。仅后续定时首轮精确命中且核验通过时才会跳过同一候选。'
           fi >> "$GITHUB_STEP_SUMMARY"
       - name: 保存可复用站点制品
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: portable-site
           path: dist/
@@ -270,15 +282,15 @@ jobs:
           retention-days: 7
           overwrite: true
       - name: 保存构建报告
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pages-build-report
           path: |
             dist/build-report.json
             dist/release.json
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         if: inputs.publish
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: inputs.publish
         with:
           path: dist/
@@ -291,10 +303,10 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
       - name: 读取已有便携制品
@@ -305,12 +317,12 @@ jobs:
         run: |
           if ($env:REUSE_RUN_ID -notmatch '^[0-9]+$') { throw '运行编号无效' }
           gh run download "$env:REUSE_RUN_ID" --repo "$env:GITHUB_REPOSITORY" --name windows-portable --dir portable-output
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.reuse_run_id == ''
         with:
           name: portable-site
           path: site/dist
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         if: inputs.reuse_run_id == ''
         with:
           go-version: '1.26.8'
@@ -341,7 +353,7 @@ jobs:
           $package = (Get-ChildItem portable-output/*.zip).FullName
           python -B tools/test_portable.py --package "$package"
       - name: 保存可复用便携制品
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-portable
           path: portable-output/
@@ -356,15 +368,15 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
       - name: 读取自动更新固定引用
         if: inputs.content_source_artifact != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.content_source_artifact }}
           path: local/content-source
@@ -373,7 +385,7 @@ jobs:
         run: python -B tools/sync_content.py --verify-current local/content-source/pages-source.json
       - name: 发布
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   release:
     if: inputs.publish && inputs.publish_portable
@@ -383,14 +395,14 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-portable
           path: portable-output
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
       - name: 从已验证制品发布 Release

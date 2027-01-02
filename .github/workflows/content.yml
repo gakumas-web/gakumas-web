@@ -1,7 +1,11 @@
 name: 自动同步公共资料
+run-name: '公共资料同步 · ${{ github.event.schedule || github.event_name }} · #${{ github.run_number }}'
 on:
   schedule:
-    - cron: '17,47 * * * *'
+    # UTC。北京时间 04:00、12:00 日更后的第二次检查提前十分钟，三个时段互斥。
+    - cron: '17 * * * *'
+    - cron: '37 4,20 * * *'
+    - cron: '47 0-3,5-19,21-23 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,20 +25,21 @@ jobs:
       changed: ${{ steps.source.outputs.changed }}
       engine_blocked: ${{ steps.stage-preflight.outputs.blocked == 'true' || steps.engine-block-receipt.outputs.blocked == 'true' }}
       engine_block_receipt_key: ${{ steps.source.outputs.engine_block_receipt_key }}
+      engine_pack_key: ${{ steps.pack-key.outputs.key }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # 半小时检测只读取工具、引擎锁和频道配置；发布任务仍检出完整源码。
+          # 检测只读取工具、引擎锁和频道配置；发布任务仍检出完整源码。
           sparse-checkout: |
             tools
             resources
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
       - name: 恢复上次核对的引擎对象包
         id: engine-packs
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: local/engine-source-cache/packs
@@ -58,7 +63,7 @@ jobs:
       - name: 保存本轮瞬态取源故障证据
         id: network-evidence
         if: steps.source.outputs.network_exhausted == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sync-network-deferred
           path: local/sync-network.json
@@ -73,7 +78,7 @@ jobs:
       - name: 恢复相同舞台列数错误的失败收据
         id: stage-cache
         if: steps.source.outputs.stage_column_key != ''
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: local/stage-column-receipt.json
@@ -92,7 +97,7 @@ jobs:
       - name: 保存舞台预检失败证据与固定引用
         id: stage-evidence
         if: failure() && steps.stage-preflight.outcome == 'failure' && steps.stage-preflight.outputs.recorded == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stage-column-failure
           path: |
@@ -102,7 +107,7 @@ jobs:
           if-no-files-found: error
       - name: 仅为有证据的舞台预检失败保存收据
         if: failure() && steps.stage-evidence.outcome == 'success' && steps.stage-evidence.outputs.artifact-id != ''
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: local/stage-column-receipt.json
@@ -110,7 +115,7 @@ jobs:
       - name: 恢复同一引擎候选的失败收据
         id: engine-block-cache
         if: steps.source.outputs.engine_block_receipt_key != '' && steps.source.outputs.stage_column_key == ''
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: local/engine-block-receipt.json
@@ -122,7 +127,7 @@ jobs:
         env:
           RECEIPT_KEY: ${{ steps.source.outputs.engine_block_receipt_key }}
         run: python -B tools/contest_engine_block_receipt.py check --key "$RECEIPT_KEY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.source.outputs.changed == 'true' && steps.stage-preflight.outputs.blocked != 'true' && steps.engine-block-receipt.outputs.blocked != 'true'
         with:
           name: content-source
@@ -131,7 +136,7 @@ jobs:
           retention-days: 7
       - name: 保存引擎更新核对报告
         if: always() && steps.source.outputs.network_exhausted != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-update-plan
           path: local/content-source/engine-update.json
@@ -150,13 +155,23 @@ jobs:
             [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
             cp "restored/$commit.pack" packs/
           done
+      - name: 固定检测与构建共用的引擎对象包键
+        id: pack-key
+        if: steps.pack-set.outcome == 'success'
+        continue-on-error: true
+        env:
+          PACK_DIGEST: ${{ hashFiles('local/engine-source-cache/packs/*.pack') }}
+        run: |
+          if [[ "$PACK_DIGEST" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "key=engine-packs-v1-$PACK_DIGEST" >> "$GITHUB_OUTPUT"
+          fi
       - name: 保存更新后的引擎对象包
-        if: steps.pack-set.outcome == 'success' && steps.engine-packs.outputs.cache-matched-key != format('engine-packs-v1-{0}', hashFiles('local/engine-source-cache/packs/*.pack'))
-        uses: actions/cache/save@v6
+        if: steps.pack-key.outputs.key != '' && steps.engine-packs.outputs.cache-matched-key != steps.pack-key.outputs.key
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: local/engine-source-cache/packs
-          key: engine-packs-v1-${{ hashFiles('local/engine-source-cache/packs/*.pack') }}
+          key: ${{ steps.pack-key.outputs.key }}
   publish:
     needs: detect
     if: needs.detect.outputs.changed == 'true' && needs.detect.outputs.engine_blocked != 'true'
@@ -168,6 +183,7 @@ jobs:
     uses: ./.github/workflows/pages.yml
     with:
       content_source_artifact: content-source
+      engine_pack_key: ${{ needs.detect.outputs.engine_pack_key }}
       engine_block_receipt_key: ${{ needs.detect.outputs.engine_block_receipt_key }}
       preview_account: true
       publish: true
